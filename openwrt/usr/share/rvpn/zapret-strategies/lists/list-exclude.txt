@@ -110,3 +110,32 @@ tochka-tech.com
 tochka.com
 vtb.ru
 steamcommunity.com
+# CurseForge / CF Turnstile — nfqws desync = infinite challenge spinner
+curseforge.com
+overwolf.com
+forgecdn.net
+# Morphe — if traffic falls off FakeIP, nfqws still truncates mid-page
+morphe.software
+morphe-patches.software
+# AO3 is VPN FakeIP; skip nfqws if DNS leaks to real CF IP
+archiveofourown.org
+ao3.org
+# Cloudflare (Turnstile + Flowseal list-general cloudflare* clones)
+cloudflare.com
+challenges.cloudflare.com
+cloudflare-ech.com
+cloudflareaccess.com
+cloudflareapps.com
+cloudflarebolt.com
+cloudflareclient.com
+cloudflareinsights.com
+cloudflareok.com
+cloudflarepartners.com
+cloudflareportal.com
+cloudflarepreview.com
+cloudflareresolve.com
+cloudflaressl.com
+cloudflarestatus.com
+cloudflarestorage.com
+cloudflarestream.com
+cloudflaretest.com

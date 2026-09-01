@@ -11,10 +11,80 @@ DNS_AAAA_BACKUP=/tmp/rvpn/dns.aaaa.backup
 DNS_LOCALUSE_BACKUP=/tmp/rvpn/dns.localuse.backup
 # Persistent copy — /tmp is wiped on reboot; FakeIP in UCI must not lose the real upstream.
 DNS_PERSIST_DIR=/etc/rvpn/dns-backup
+# Patreon synthetic IPs (198.19/16) — dnsmasq address=/… (sing-box allows only one FakeIP server)
+PATREON_DNSMASQ_CONF=/tmp/dnsmasq.d/rvpn-patreon.conf
 
 dns_reload() {
 	/etc/init.d/dnsmasq reload >/dev/null 2>&1 || \
 		killall -HUP dnsmasq >/dev/null 2>&1 || true
+}
+
+# confdir files need a real restart; HUP ignores new/removed files (same as adblock).
+dns_confdir_restart() {
+	/etc/init.d/dnsmasq restart >/dev/null 2>&1 || dns_reload
+	i=0
+	while [ "$i" -lt 8 ]; do
+		if pgrep -x dnsmasq >/dev/null 2>&1 || pgrep dnsmasq >/dev/null 2>&1; then
+			return 0
+		fi
+		i=$((i + 1))
+		sleep 1
+	done
+	log "dns: dnsmasq failed after confdir restart — removing Patreon conf"
+	rm -f "$PATREON_DNSMASQ_CONF" 2>/dev/null || true
+	/etc/init.d/dnsmasq restart >/dev/null 2>&1 || dns_reload
+	return 1
+}
+
+# Map patreon-domains.txt → 198.19.0.x so LAN hits nft FakeIP /15 + early patreon outbound.
+dns_patreon_synthetic_apply() {
+	mkdir -p /tmp/dnsmasq.d 2>/dev/null || true
+	# Ensure OpenWrt jail mounts confdir
+	confdir_changed=0
+	cur=$(uci -q get dhcp.@dnsmasq[0].confdir 2>/dev/null || true)
+	if [ "$cur" != "/tmp/dnsmasq.d" ]; then
+		uci set dhcp.@dnsmasq[0].confdir='/tmp/dnsmasq.d'
+		uci commit dhcp
+		confdir_changed=1
+	fi
+	pf=$RVPN_RULES/patreon-domains.txt
+	tmp=$PATREON_DNSMASQ_CONF.$$
+	: >"$tmp"
+	n=1
+	if [ -f "$pf" ]; then
+		while read -r d; do
+			[ -n "$d" ] || continue
+			[ "$n" -le 254 ] || break
+			printf 'address=/%s/198.19.0.%s\n' "$d" "$n" >>"$tmp"
+			n=$((n + 1))
+		done <<EOF
+$(list_domains "$pf" 2>/dev/null)
+EOF
+	fi
+	changed=0
+	if [ -s "$tmp" ]; then
+		if [ ! -f "$PATREON_DNSMASQ_CONF" ] || ! cmp -s "$tmp" "$PATREON_DNSMASQ_CONF" 2>/dev/null; then
+			mv -f "$tmp" "$PATREON_DNSMASQ_CONF"
+			chmod 644 "$PATREON_DNSMASQ_CONF" 2>/dev/null || true
+			changed=1
+		else
+			rm -f "$tmp"
+		fi
+		log "dns: Patreon synthetic 198.19/16 ($(wc -l <"$PATREON_DNSMASQ_CONF" | tr -d ' ') domains)"
+	else
+		[ -f "$PATREON_DNSMASQ_CONF" ] && changed=1
+		rm -f "$tmp" "$PATREON_DNSMASQ_CONF"
+	fi
+	if [ "$changed" = "1" ] || [ "$confdir_changed" = "1" ]; then
+		dns_confdir_restart || true
+	fi
+}
+
+dns_patreon_synthetic_clear() {
+	if [ -f "$PATREON_DNSMASQ_CONF" ]; then
+		rm -f "$PATREON_DNSMASQ_CONF" 2>/dev/null || true
+		dns_confdir_restart
+	fi
 }
 
 dns_listen_addr() {
@@ -192,9 +262,12 @@ dns_heal_orphan() {
 	fi
 	if dns_vpn_ready; then
 		echo fakeip >"$DNS_MARK_FILE"
+		# /tmp wipe on reboot drops rvpn-patreon.conf — re-apply while FakeIP is healthy
+		dns_patreon_synthetic_apply
 		return 0
 	fi
 	log "dns heal: FakeIP orphan (sing-box not ready) — restoring upstream"
+	dns_patreon_synthetic_clear
 	dns_clear_fakeip_upstream
 	# Keep filter_aaaa if zapret/vpn still intended; full restore handles "off"
 	zap=$(uci_get zapret_enabled)
@@ -229,9 +302,11 @@ dns_apply_aaaa_only() {
 	if dns_uci_points_to_fakeip; then
 		:
 	elif [ "$cur" = "aaaa" ]; then
+		dns_patreon_synthetic_clear
 		return 0
 	fi
 	dns_backup_once
+	dns_patreon_synthetic_clear
 	uci set dhcp.@dnsmasq[0].filter_aaaa='1'
 	if dns_uci_points_to_fakeip || { [ -f "$DNS_MARK_FILE" ] && grep -q fakeip "$DNS_MARK_FILE" 2>/dev/null; }; then
 		dns_clear_fakeip_upstream
@@ -258,11 +333,12 @@ dns_apply() {
 
 	# want=fakeip
 	listen=$(dns_listen_addr)
+	dns_patreon_synthetic_apply
 	if [ "$cur" = "fakeip" ]; then
 		srv=$(uci -q get dhcp.@dnsmasq[0].server 2>/dev/null || true)
 		case "$srv" in
 		*"$listen"*)
-			# Already FakeIP — no commit/reload
+			# Already FakeIP — Patreon confdir handled inside apply (restart if changed)
 			return 0
 			;;
 		esac
@@ -301,9 +377,11 @@ dns_flush_cache() {
 
 dns_restore() {
 	dns_persist_load_to_tmp
+	dns_patreon_synthetic_clear
 	# Nothing to do if clean and no FakeIP leftover
 	if [ ! -f "$DNS_MARK_FILE" ] && [ ! -f "$DNS_BACKUP" ] && [ ! -f "$DNS_AAAA_BACKUP" ] && \
 		[ ! -f "$DNS_LOCALUSE_BACKUP" ] && ! dns_uci_points_to_fakeip; then
+		dns_reload
 		return 0
 	fi
 

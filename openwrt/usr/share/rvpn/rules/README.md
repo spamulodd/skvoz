@@ -10,7 +10,8 @@
 | `vpn-domains.txt` | VPN FakeIP (shipped; includes notify/CDN companions) |
 | `vpn-user.txt` | VPN FakeIP (quick-add: `rvpnctl add-domain`) |
 | `vpn-cidr.txt` | VPN IP (Telegram/Meta/X/Discord ASN); sync: `tools/sync-vpn-cidr.sh` / `rvpnctl sync-cidr` |
-| `dpi.txt` | zapret / nfqws (DPI bypass; ALT11-like strategy) |
+| `cursor-domains.txt` | Cursor/Anysphere → `role=cursor` TCP (FakeIP всё равно из vpn-domains) |
+| `dpi.txt` | zapret / nfqws (DPI; Ростелеком: `general_alt9`, YouTube здесь) |
 | `adblock-seed.txt` | DNS adblock offline seed (trackers) |
 | `adblock-user.txt` | DNS adblock manual block list |
 | `adblock-allow.txt` | DNS adblock allowlist (exceptions) |

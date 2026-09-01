@@ -73,6 +73,23 @@ pool_list_node_ids() {
 	uci -q show rvpn | sed -n 's/^rvpn\.\([^=]*\)=node$/\1/p'
 }
 
+# RU / Yota / dead "notrigger" win urltest by RTT but break media (YT/TG) under RKN.
+# xhttp: often lowest RTT, steals urltest from HY2 → YouTube video / TG media stall.
+pool_skip_tag() {
+	case "$1" in
+	*moscow*|*Moscow*|*yota*|*Yota*|*MSK*|*msk*|*notrigger*|*xhttp*|*XHTTP*) return 0 ;;
+	esac
+	return 1
+}
+
+# Prefer pinned HY2 (vps_hy2 / *hy2*) — never drop it when alive.
+pool_is_hy2() {
+	case "$1" in
+	vps_hy2|vps-fi-hy2|*hy2*|*HY2*) return 0 ;;
+	esac
+	return 1
+}
+
 # Probe all currently enabled nodes → $POOL_DIR/delays.tsv (delay tag id)
 # Also probes disabled nodes with source=sub:* so dead ones can recover.
 pool_probe_all() {
@@ -84,9 +101,9 @@ pool_probe_all() {
 		log "pool: sing-box not running — skip probe"
 		return 1
 	fi
-	# Bound concurrency (BusyBox: batch wait) — default 3 workers
+	# Bound concurrency (BusyBox: batch wait) — default 4 workers (faster pool pick)
 	workers=$(uci_get pool_probe_workers)
-	case "$workers" in ''|*[!0-9]*) workers=3 ;; esac
+	case "$workers" in ''|*[!0-9]*) workers=4 ;; esac
 	[ "$workers" -ge 1 ] || workers=1
 	[ "$workers" -le 6 ] || workers=6
 	n=0
@@ -96,8 +113,10 @@ pool_probe_all() {
 		en=$(uci -q get "rvpn.$id.enabled")
 		src=$(uci -q get "rvpn.$id.source")
 		role=$(uci -q get "rvpn.$id.role")
-		# Dedicated Patreon exit — never pool-managed
-		[ "$role" = "patreon" ] && continue
+		# Dedicated exits — never pool-managed
+		if [ "$role" = "patreon" ] || [ "$role" = "cursor" ]; then
+			continue
+		fi
 		case "$en" in
 		1) ;;
 		*)
@@ -109,6 +128,9 @@ pool_probe_all() {
 		esac
 		tag=$(uci -q get "rvpn.$id.tag")
 		[ -n "$tag" ] || tag="$id"
+		if pool_skip_tag "$tag"; then
+			continue
+		fi
 		(
 			delay=$(pool_probe_tag "$tag")
 			printf '%s\t%s\t%s\n' "${delay:-0}" "$tag" "$id" >"$POOL_DIR/probe.$id.tsv"
@@ -156,6 +178,9 @@ pool_optimize() {
 		: >"$cand"
 		for id in $(pool_list_node_ids); do
 			[ "$(uci -q get "rvpn.$id.role")" = "patreon" ] && continue
+			[ "$(uci -q get "rvpn.$id.role")" = "cursor" ] && continue
+			_ft=$(uci -q get "rvpn.$id.tag")
+			pool_skip_tag "$_ft" && continue
 			pri=$(uci -q get "rvpn.$id.priority")
 			case "$pri" in ''|*[!0-9]*) pri=99 ;; esac
 			printf '%02d\t%s\n' "$pri" "$id" >>"$cand"
@@ -172,15 +197,43 @@ pool_optimize() {
 		return 0
 	fi
 
-	# Enable top `keep` alive; disable the rest of probed set
+	# Enable top `keep` alive; always pin HY2 when it probed alive (urltest media path).
 	sel=$POOL_DIR/selected.ids
-	head -n "$keep" "$alive" | cut -f3 >"$sel"
+	: >"$sel"
+	hy2_id=
+	while IFS="$(printf '\t')" read -r delay tag id; do
+		[ -n "$id" ] || continue
+		pool_is_hy2 "$tag" || pool_is_hy2 "$id" || continue
+		hy2_id=$id
+		printf '%s\n' "$id" >>"$sel"
+		break
+	done <"$alive"
+	# Fill remaining slots by RTT (skip already selected / skipped tags)
+	while IFS="$(printf '\t')" read -r delay tag id; do
+		[ -n "$id" ] || continue
+		grep -qxF "$id" "$sel" 2>/dev/null && continue
+		pool_skip_tag "$tag" && continue
+		n=$(wc -l <"$sel" 2>/dev/null | tr -d ' ')
+		[ "${n:-0}" -ge "$keep" ] && break
+		printf '%s\n' "$id" >>"$sel"
+	done <"$alive"
+	# If HY2 alive but keep=1, selection is only HY2 (correct).
 
 	changed=0
+	# Never disable HY2 when it is alive
+	if [ -n "$hy2_id" ]; then
+		cur=$(uci -q get "rvpn.$hy2_id.enabled")
+		if [ "$cur" != "1" ]; then
+			uci -q set "rvpn.$hy2_id.enabled=1"
+			changed=1
+		fi
+	fi
 	while IFS="$(printf '\t')" read -r delay tag id; do
 		[ -n "$id" ] || continue
 		role=$(uci -q get "rvpn.$id.role")
 		[ "$role" = "patreon" ] && continue
+		[ "$role" = "cursor" ] && continue
+		pool_is_hy2 "$tag" || pool_is_hy2 "$id" && continue
 		if grep -qxF "$id" "$sel" 2>/dev/null; then
 			cur=$(uci -q get "rvpn.$id.enabled")
 			if [ "$cur" != "1" ]; then

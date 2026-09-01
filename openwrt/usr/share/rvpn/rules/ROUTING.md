@@ -8,21 +8,23 @@
 | Рунет, private | DIRECT | geoip / default |
 | Игры (Steam, Epic…) | DIRECT | `games-domains.txt` |
 | Rockstar Launcher / Social Club | **DIRECT + zapret** | `games-domains.txt` + `dpi.txt` (не FakeIP: мёртвые mux.* вешают лаунчер; FB SDK/Graph тоже DIRECT) |
-| YouTube + Google (Gemini, gstatic, APIs…) | **VPN** | `vpn-domains.txt` (`google.com` / `googleapis.com` / `youtube.com`…); `mtalk*` → games DIRECT |
+| YouTube (сайт + googlevideo/ytimg) | **zapret** | `dpi.txt` (Ростелеком: `general_alt9`; не FakeIP) |
+| Google API / Gemini / gstatic | **VPN** | `vpn-domains.txt` (`google.com` / `googleapis.com` / `gstatic.com`) |
+| Cursor / Anysphere + API моделей | **VPN FakeIP → TCP `role=cursor`** | `vpn-domains.txt` + `cursor-domains.txt` (не HY2: UDP рвёт WS) |
 | Telegram текст + media/стикеры | **VPN** | `vpn-domains.txt` + `vpn-cidr.txt` |
 | SlashLIB / HentaiLIB / MangaLib / atsu.moe | **VPN** | `vpn-domains.txt` |
 | Свои домены (быстрый add) | **VPN** | `vpn-user.txt` (`rvpnctl add-domain`) |
 | Instagram / Meta / Discord / TikTok / X (+ notify/CDN companions) | **VPN** | `vpn-domains.txt` (+ meta в `vpn-cidr.txt`) |
 | Spotify / Twitch / SoundCloud / Reddit | **VPN** | `vpn-domains.txt` |
-| Patreon | **FakeIP `198.19/16` → нода `role=patreon`** | `patreon-domains.txt` (после sniff; не AEZA) |
+| Patreon | **dnsmasq → `198.19/16` → нода `role=patreon`** | `patreon-domains.txt` (early IP; не AEZA) |
 | LinkedIn / Notion / Figma / Canva | **VPN** | `vpn-domains.txt` |
 | APNs (`push.apple.com`) | **VPN** | `vpn-domains.txt` (ISP DNS часто не резолвит) |
-| App Store / Music CDN (`itunes` / `mzstatic` / `apps` / `music.apple.com`) | **DIRECT** | не в VPN — иначе App Store «Не удалось подключиться» |
+| App Store / Music CDN | **DIRECT** (не VPN) | HTTPS/SVCB reject **только** для vpn-domains — иначе iOS «Failed host lookup» (oversub/App Store) |
 | Google FCM HTTPS | **VPN** | под `googleapis.com`; **mtalk:5228 DIRECT** (`games-domains.txt`) — иначе Rockstar |
 | Microsoft WNS (`notify.windows.com` / `wns.windows.com`) | **VPN** | `vpn-domains.txt` |
-| Gemini / ChatGPT / news | **VPN** | `vpn-domains.txt` (Gemini + clients6/gstatic/apis companions — иначе RU DIRECT → geo-block) |
-| VPN nodes from subscription (Clash/URI) | **VPN outbounds** | UCI `subscription` + [SUBSCRIPTIONS.md](SUBSCRIPTIONS.md) |
-| hdrezka, rutracker, AO3 | **zapret** | `dpi.txt` (nfqws ALT11-like) |
+| ChatGPT / Claude / Kimi / x.ai / OpenRouter… | **VPN** | `vpn-domains.txt` |
+| hdrezka, rutracker | **zapret** | `dpi.txt` (nfqws `general_alt9` на Ростелеком PPPoE) |
+| AO3 (`archiveofourown.org`) | **VPN** | `vpn-domains.txt` (DIRECT+zapret на RT таймаут) |
 | реклама / трекеры | **Adblock (DNS)** | dnsmasq `address=/…/0.0.0.0` (OISD small + seed/user/allow) |
 | остальное | DIRECT | default |
 
@@ -52,15 +54,22 @@ CIDR (IP→VPN) обновляются раз в неделю (cron `skvoz-cidr`
 Клиент ходит на media DC **по IP**. Неполный `vpn-cidr.txt` = текст есть, фото/видео/стикеры только в части чатов.
 
 Домены: `telegram.org`, `t.me`, `cdn-telegram.org`, `telesco.pe`, `tg.dev`, `usercontent.dev` и др. в `vpn-domains.txt` (FakeIP).  
-Скорость файлов: DC/media IP → `vpn-cidr` **до** sniff; VPN FakeIP `198.18.0.0/16` тоже early→urltest (YouTube без ожидания sniff).  
-Patreon: отдельный FakeIP `198.19.0.0/16` → sniff → `role=patreon` (не urltest/AEZA). nft TPROXY по-прежнему на весь `198.18.0.0/15`.  
+Скорость файлов: DC/media IP → `vpn_cidr` **до** sniff.  
+**TG throughput ≈ скорость urltest-ноды** (HY2). `role=patreon` и `role=cursor` **не** в urltest.  
+**Cursor:** sniff → `role=cursor` (Reality TCP). Не класть `198.18/16` в early urltest — HY2 UDP рвёт WS на Ростелекоме.  
+Patreon: dnsmasq `address=/…/198.19.0.x` → early `198.19/16`→`role=patreon` (не AEZA). nft TPROXY на весь `198.18.0.0/15`.  
+PPPoE: MTU 1492, nft `rvpn_mss` clamp MSS на `pppoe-wan`; `tcp_mtu_probing=1`.  
 HY2: `hy2_up_mbps` / `hy2_down_mbps` (по умолчанию **0 = не задавать**; неверные значения портят скорость).  
-urltest interval по умолчанию `2m`. OTA после установки **перезапускает** сервис (иначе остаётся старый sing-box.json).
+urltest: interval `1m`, tolerance `30`, `idle_timeout` `30m`, `interrupt_exist_connections=false`.  
+UDP media: `udp_timeout=5m` на CIDR/Patreon/Cursor/vpn domains и FakeIP fallback.  
+DNS: FakeIP `rewrite_ttl=600`, `cache_capacity=4096`, `independent_cache=false`; `cache.db` + `store_fakeip` + `store_rdrc`.  
+Dial: `connect_timeout=5s` на VPN outbounds.  
+OTA после установки **перезапускает** сервис (иначе остаётся старый sing-box.json).
 CDN-файлы каналов (>100k) — IP из `149.154.160.0/20` и официального cidr.txt → `vpn-cidr.txt` → nft TPROXY **до** zapret/QUIC-drop.
 
-**Скорость (sing-box), порядок route:** `dns-in` → early (`vpn_cidr` + `198.18/16`)→urltest → sniff 200ms → Patreon domains→`role=patreon` → games→direct → vpn domains→urltest → `198.19/16`→patreon → `ip_is_private`→direct.  
-**Важно:** не класть весь `/15` в early `ip_cidr` — туда попадёт Patreon `198.19` и уйдёт на AEZA (CF 1005).  
-**QUIC:** udp/443 reject на WAN, но FakeIP + `vpn_cidr` **accept** — TG/YT через VPN не режется.
+**Скорость (sing-box), порядок route:** `dns-in` → early `vpn_cidr`→urltest → early `198.19/16`→patreon → sniff 50ms → Patreon domains → Cursor domains→`role=cursor` → games→direct → vpn domains→urltest → FakeIP `198.18/16` fallback→urltest → `ip_is_private`→direct.  
+**Важно:** не класть весь `/15` и не класть `198.18/16` **до** sniff. Не добавлять второй `type: fakeip` DNS server.  
+**QUIC:** udp/443 reject на WAN, FakeIP + `vpn_cidr` **accept**. YouTube на zapret — TCP.
 
 Источники: https://core.telegram.org/resources/cidr.txt + ipverse ASN (Meta/X/Discord/Telegram).  
 Обновление: `sh tools/sync-vpn-cidr.sh` / на роутере `rvpnctl sync-cidr`.

@@ -79,6 +79,8 @@ $files = @(
   @{ L = "usr\share\rvpn\rules\adblock-user.txt"; R = "/usr/share/rvpn/rules/adblock-user.txt" },
   @{ L = "usr\share\rvpn\rules\adblock-allow.txt"; R = "/usr/share/rvpn/rules/adblock-allow.txt" },
   @{ L = "usr\share\rvpn\rules\vpn-domains.txt"; R = "/usr/share/rvpn/rules/vpn-domains.txt" },
+  @{ L = "usr\share\rvpn\rules\patreon-domains.txt"; R = "/usr/share/rvpn/rules/patreon-domains.txt" },
+  @{ L = "usr\share\rvpn\rules\cursor-domains.txt"; R = "/usr/share/rvpn/rules/cursor-domains.txt" },
   @{ L = "usr\share\rvpn\rules\vpn-cidr.txt"; R = "/usr/share/rvpn/rules/vpn-cidr.txt" },
   @{ L = "usr\share\rvpn\rules\games-domains.txt"; R = "/usr/share/rvpn/rules/games-domains.txt" },
   @{ L = "usr\share\rvpn\rules\games-user.txt"; R = "/usr/share/rvpn/rules/games-user.txt" },

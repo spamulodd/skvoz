@@ -72,31 +72,29 @@ sb_generate() {
 	fake=$(uci_get fakeip_inet4_range)
 	[ -n "$fake" ] || fake=198.18.0.0/15
 	valid_ipv4_cidr "$fake" || fake=198.18.0.0/15
-	# Dual FakeIP pools inside the nft-covered /15:
-	#  198.18.0.0/16 — VPN/YouTube early→urltest (no sniff wait)
-	#  198.19.0.0/16 — Patreon only → sniff → role=patreon outbound
-	# nft still TPROXYs whole 198.18.0.0/15 (UCI default).
+	# Dual pools inside nft-covered 198.18.0.0/15 (sing-box allows only ONE fakeip server):
+	#  198.18.0.0/16 — VPN/YouTube FakeIP (sing-box) → early urltest
+	#  198.19.0.0/16 — Patreon via dnsmasq address=/… → early role=patreon
 	fake_fast=198.18.0.0/16
 	fake_pat=198.19.0.0/16
-	# Keep aggregate for nft callers / logging; prefer configured /15 if set
 	case "$fake" in
 	198.18.0.0/15) ;;
 	*)
-		log "WARN: fakeip_inet4_range=$fake — dual pools still use 198.18/16+198.19/16; keep nft on 198.18.0.0/15"
+		log "WARN: fakeip_inet4_range=$fake — dual pools need nft on 198.18.0.0/15"
 		fake=198.18.0.0/15
 		;;
 	esac
 	ut_url=$(uci_get urltest_url)
 	[ -n "$ut_url" ] || ut_url=https://www.gstatic.com/generate_204
 	ut_iv=$(uci_get urltest_interval)
-	[ -n "$ut_iv" ] || ut_iv=2m
+	[ -n "$ut_iv" ] || ut_iv=1m
 	case "$ut_iv" in
-	*[!A-Za-z0-9.]*) ut_iv=2m ;;
+	*[!A-Za-z0-9.]*) ut_iv=1m ;;
 	esac
 	ut_tol=$(uci_get urltest_tolerance)
-	[ -n "$ut_tol" ] || ut_tol=100
+	[ -n "$ut_tol" ] || ut_tol=30
 	case "$ut_tol" in
-	''|*[!0-9]*) ut_tol=100 ;;
+	''|*[!0-9]*) ut_tol=30 ;;
 	esac
 	# HY2 bandwidth hints (mbps). Default 0 = omit — wrong values hurt CC badly.
 	hy2_up=$(uci_get hy2_up_mbps)
@@ -128,15 +126,20 @@ sb_generate() {
 	patreon_file=$RVPN_RULES/patreon-domains.txt
 	patreon_dom='[]'
 	[ -f "$patreon_file" ] && patreon_dom=$(sb_build_json_array "$patreon_file")
+	cursor_file=$RVPN_RULES/cursor-domains.txt
+	cursor_dom='[]'
+	[ -f "$cursor_file" ] && cursor_dom=$(sb_build_json_array "$cursor_file")
 	vpn_cidr='[]'
 	[ -f "$RVPN_RULES/vpn-cidr.txt" ] && vpn_cidr=$(sb_build_cidr_json_array "$RVPN_RULES/vpn-cidr.txt")
 
 	outbounds_tmp="$RVPN_RUN/outbounds.jsonl"
 	tags_tmp="$RVPN_RUN/tags.txt"
 	patreon_tag_file=$RVPN_RUN/patreon.tag
+	cursor_tag_file=$RVPN_RUN/cursor.tag
 	: >"$outbounds_tmp"
 	: >"$tags_tmp"
 	: >"$patreon_tag_file"
+	: >"$cursor_tag_file"
 
 	# One uci show — avoid hundreds of uci get per node field
 	uci_show=$RVPN_RUN/uci-rvpn.show
@@ -148,21 +151,27 @@ sb_generate() {
 		sed -n "s/^rvpn\\.$1\\.$2=\\(.*\\)$/\\1/p" "$uci_show" | head -1
 	}
 
-	# Register outbound tag for urltest, or as dedicated Patreon exit (role=patreon).
+	# Register outbound tag for urltest, or a dedicated role (not in urltest).
+	# role=patreon: Patreon 198.19 only — must not join urltest (CF 1005 on AEZA).
+	# role=cursor: TCP Reality for Cursor WS — HY2 UDP on Rostelecom drops reconnects.
 	sb_register_tag() {
 		_id=$1
 		_tag=$2
 		_role=$(sb_uci_get "$_id" role)
-		if [ "$_role" = "patreon" ]; then
-			if [ ! -s "$patreon_tag_file" ]; then
-				printf '%s\n' "$_tag" >"$patreon_tag_file"
-				log "patreon outbound: $_tag"
+		_pri=$(sb_uci_get "$_id" priority)
+		case "$_pri" in ''|*[!0-9]*) _pri=99 ;; esac
+		if [ "$_role" = "patreon" ] || [ "$_role" = "cursor" ]; then
+			_tf=$patreon_tag_file
+			[ "$_role" = "cursor" ] && _tf=$cursor_tag_file
+			if [ ! -s "$_tf" ]; then
+				printf '%s\n' "$_tag" >"$_tf"
+				log "$_role outbound: $_tag (not in urltest)"
 			else
-				log "WARN: ignore extra patreon node $_tag (already have $(cat "$patreon_tag_file"))"
+				log "WARN: ignore extra $_role node $_tag (already have $(cat "$_tf"))"
 			fi
-		else
-			printf '%s\n' "$_tag" >>"$tags_tmp"
+			return 0
 		fi
+		printf '%02d\t%s\n' "$_pri" "$_tag" >>"$tags_tmp"
 	}
 
 	for id in $(sed -n 's/^rvpn\.\([^=]*\)=node$/\1/p' "$uci_show"); do
@@ -192,7 +201,7 @@ sb_generate() {
 			if [ "$hy2_up" != "0" ] && [ "$hy2_down" != "0" ]; then
 				bw=$(printf ',"up_mbps":%s,"down_mbps":%s' "$hy2_up" "$hy2_down")
 			fi
-			printf '{"type":"hysteria2","tag":"%s","server":"%s","server_port":%s,"password":"%s"%s,"tls":{"enabled":true,"server_name":"%s","insecure":%s}}\n' \
+			printf '{"type":"hysteria2","tag":"%s","server":"%s","server_port":%s,"password":"%s"%s,"tls":{"enabled":true,"server_name":"%s","insecure":%s},"connect_timeout":"5s"}\n' \
 				"$tag_j" "$server_j" "$port" "$pw_j" "$bw" "$sni_j" "$insecure" >>"$outbounds_tmp"
 			sb_register_tag "$id" "$tag"
 			;;
@@ -268,7 +277,7 @@ sb_generate() {
 				transport_json=$(printf ',"transport":{"type":"grpc","service_name":"%s"}' "$svc")
 				;;
 			esac
-			printf '{"type":"vless","tag":"%s","server":"%s","server_port":%s,"uuid":"%s","packet_encoding":"xudp","tls":{"enabled":true,"server_name":"%s","utls":{"enabled":true,"fingerprint":"%s"}%s}%s%s}\n' \
+			printf '{"type":"vless","tag":"%s","server":"%s","server_port":%s,"uuid":"%s","packet_encoding":"xudp","tls":{"enabled":true,"server_name":"%s","utls":{"enabled":true,"fingerprint":"%s"}%s}%s%s,"connect_timeout":"5s"}\n' \
 				"$tag_j" "$server_j" "$port" "$uuid_j" "$sni_j" "$fp_j" "$tls_extra" "$flow_json" "$transport_json" >>"$outbounds_tmp"
 			sb_register_tag "$id" "$tag"
 			;;
@@ -311,7 +320,7 @@ sb_generate() {
 				transport_json=$(printf ',"transport":{"type":"grpc","service_name":"%s"}' "$svc")
 				;;
 			esac
-			printf '{"type":"trojan","tag":"%s","server":"%s","server_port":%s,"password":"%s","tls":{"enabled":true,"server_name":"%s","utls":{"enabled":true,"fingerprint":"%s"}}%s}\n' \
+			printf '{"type":"trojan","tag":"%s","server":"%s","server_port":%s,"password":"%s","tls":{"enabled":true,"server_name":"%s","utls":{"enabled":true,"fingerprint":"%s"}}%s,"connect_timeout":"5s"}\n' \
 				"$tag_j" "$server_j" "$port" "$pw_j" "$sni_j" "$fp_j" "$transport_json" >>"$outbounds_tmp"
 			sb_register_tag "$id" "$tag"
 			;;
@@ -321,7 +330,7 @@ sb_generate() {
 			[ -n "$method" ] || method=aes-128-gcm
 			pw_j=$(json_escape "$pw")
 			method_j=$(json_escape "$method")
-			printf '{"type":"shadowsocks","tag":"%s","server":"%s","server_port":%s,"method":"%s","password":"%s"}\n' \
+			printf '{"type":"shadowsocks","tag":"%s","server":"%s","server_port":%s,"method":"%s","password":"%s","connect_timeout":"5s"}\n' \
 				"$tag_j" "$server_j" "$port" "$method_j" "$pw_j" >>"$outbounds_tmp"
 			sb_register_tag "$id" "$tag"
 			;;
@@ -338,9 +347,24 @@ sb_generate() {
 
 	patreon_tag=
 	[ -s "$patreon_tag_file" ] && patreon_tag=$(head -1 "$patreon_tag_file")
-	patreon_out=rvpn-urltest
-	[ -n "$patreon_tag" ] && patreon_out=$patreon_tag
+	# Fail-closed: never send Patreon pool to urltest/AEZA (CF 1005).
+	if [ -n "$patreon_tag" ]; then
+		patreon_out=$patreon_tag
+	else
+		log "WARN: no role=patreon node — Patreon → direct (not urltest)"
+		patreon_out=direct
+	fi
 	patreon_out_j=$(json_escape "$patreon_out")
+	cursor_tag=
+	[ -s "$cursor_tag_file" ] && cursor_tag=$(head -1 "$cursor_tag_file")
+	# Cursor WS needs TCP; if no dedicated node, stay on urltest (still VPN).
+	if [ -n "$cursor_tag" ]; then
+		cursor_out=$cursor_tag
+	else
+		log "WARN: no role=cursor node — Cursor → urltest"
+		cursor_out=rvpn-urltest
+	fi
+	cursor_out_j=$(json_escape "$cursor_out")
 
 	obs='['
 	sep=
@@ -350,30 +374,35 @@ sb_generate() {
 		sep=,
 	done <"$outbounds_tmp"
 
+	ut_sorted=$RVPN_RUN/tags.sorted
+	sort -t "$(printf '\t')" -k1,1n -k2,2 "$tags_tmp" >"$ut_sorted" 2>/dev/null || cp "$tags_tmp" "$ut_sorted"
 	ut_out='['
 	sep=
-	while IFS= read -r t; do
+	while IFS="$(printf '\t')" read -r _pri t; do
 		[ -n "$t" ] || continue
 		tj=$(json_escape "$t")
 		ut_out="$ut_out$sep\"$tj\""
 		sep=,
-	done <"$tags_tmp"
+	done <"$ut_sorted"
 	ut_out="$ut_out]"
 
-	obs="$obs,{\"type\":\"urltest\",\"tag\":\"rvpn-urltest\",\"outbounds\":$ut_out,\"url\":\"$ut_url_j\",\"interval\":\"$ut_iv_j\",\"tolerance\":$ut_tol}"
+	# interrupt_exist_connections=false: keep YT/TG streams on node switch.
+	obs="$obs,{\"type\":\"urltest\",\"tag\":\"rvpn-urltest\",\"outbounds\":$ut_out,\"url\":\"$ut_url_j\",\"interval\":\"$ut_iv_j\",\"tolerance\":$ut_tol,\"idle_timeout\":\"30m\",\"interrupt_exist_connections\":false}"
 	obs="$obs,{\"type\":\"direct\",\"tag\":\"direct\"}"
 	obs="$obs]"
 
 	if [ "$vpn_cidr" != "[]" ] && [ -n "$vpn_cidr" ]; then
 		inner=$(echo "$vpn_cidr" | sed 's/^\[//;s/\]$//')
-		# Early: real vpn_cidr + VPN FakeIP pool (YouTube etc.) — skip sniff.
-		# Patreon pool 198.19/16 is NOT here — must sniff for dedicated outbound.
-		ip_route_json="[\"$fake_fast_j\",$inner]"
+		# Early: real vpn_cidr only (TG media). FakeIP 198.18 waits for sniff so
+		# Cursor can pin TCP Reality — early /16 forced all WS onto HY2 UDP.
+		early_ip_rule="{\"ip_cidr\": [$inner], \"outbound\": \"rvpn-urltest\", \"udp_timeout\": \"5m\"},"
 	else
-		ip_route_json="[\"$fake_fast_j\"]"
+		early_ip_rule=""
 	fi
-	early_ip_rule="{\"ip_cidr\": $ip_route_json, \"outbound\": \"rvpn-urltest\"},"
-	patreon_ip_rule="{\"ip_cidr\": [\"$fake_pat_j\"], \"outbound\": \"$patreon_out_j\"},"
+	# Patreon pool from dnsmasq — early to dedicated node (no second fakeip server).
+	patreon_ip_rule="{\"ip_cidr\": [\"$fake_pat_j\"], \"outbound\": \"$patreon_out_j\", \"udp_timeout\": \"5m\"},"
+	# After domain rules: sniff-miss FakeIP still VPN, not blackhole.
+	fakeip_fallback_rule="{\"ip_cidr\": [\"$fake_fast_j\"], \"outbound\": \"rvpn-urltest\", \"udp_timeout\": \"5m\"},"
 
 	umask 077
 	cat >"$RVPN_SB_JSON" <<EOF
@@ -389,24 +418,25 @@ sb_generate() {
     "cache_file": {
       "enabled": true,
       "path": "/tmp/rvpn/cache.db",
-      "store_fakeip": true
+      "store_fakeip": true,
+      "store_rdrc": true
     }
   },
   "dns": {
     "servers": [
-      {"tag": "local", "type": "udp", "server": "8.8.8.8"},
       {"tag": "yandex", "type": "udp", "server": "77.88.8.8"},
-      {"tag": "fakeip", "type": "fakeip", "inet4_range": "$fake_fast_j"},
-      {"tag": "fakeip-patreon", "type": "fakeip", "inet4_range": "$fake_pat_j"}
+      {"tag": "local", "type": "https", "server": "8.8.8.8", "path": "/dns-query"},
+      {"tag": "via-vpn", "type": "udp", "server": "8.8.8.8", "detour": "rvpn-urltest"},
+      {"tag": "fakeip", "type": "fakeip", "inet4_range": "$fake_fast_j"}
     ],
     "rules": [
-      {"query_type": ["HTTPS", "SVCB"], "action": "reject"},
-      {"domain_suffix": $games_dom, "server": "local"},
-      {"domain_suffix": $patreon_dom, "server": "fakeip-patreon", "rewrite_ttl": 300},
-      {"domain_suffix": $vpn_dom, "server": "fakeip", "rewrite_ttl": 300}
+      {"domain_suffix": $games_dom, "server": "yandex"},
+      {"domain_suffix": $vpn_dom, "query_type": ["HTTPS", "SVCB"], "action": "reject"},
+      {"domain_suffix": $vpn_dom, "server": "fakeip", "rewrite_ttl": 600}
     ],
     "final": "local",
-    "independent_cache": true,
+    "independent_cache": false,
+    "cache_capacity": 4096,
     "strategy": "ipv4_only"
   },
   "inbounds": [
@@ -435,12 +465,14 @@ sb_generate() {
     "rules": [
       {"inbound": ["dns-in"], "action": "hijack-dns"},
       $early_ip_rule
-      {"action": "sniff", "sniffer": ["http", "tls", "quic", "dns"], "timeout": "200ms"},
-      {"protocol": "dns", "action": "hijack-dns"},
-      {"domain_suffix": $patreon_dom, "outbound": "$patreon_out_j"},
-      {"domain_suffix": $games_dom, "outbound": "direct"},
-      {"domain_suffix": $vpn_dom, "outbound": "rvpn-urltest"},
       $patreon_ip_rule
+      {"action": "sniff", "sniffer": ["http", "tls", "quic", "dns"], "timeout": "50ms"},
+      {"protocol": "dns", "action": "hijack-dns"},
+      {"domain_suffix": $patreon_dom, "outbound": "$patreon_out_j", "udp_timeout": "5m"},
+      {"domain_suffix": $cursor_dom, "outbound": "$cursor_out_j", "udp_timeout": "5m"},
+      {"domain_suffix": $games_dom, "outbound": "direct"},
+      {"domain_suffix": $vpn_dom, "outbound": "rvpn-urltest", "udp_timeout": "5m"},
+      $fakeip_fallback_rule
       {"ip_is_private": true, "outbound": "direct"}
     ],
     "final": "direct",
@@ -459,6 +491,51 @@ EOF
 	return 0
 }
 
+# Background: force Clash delay probe so urltest picks a live peer before first TG/YT.
+# Priority-sorted cold start alone can stick on a dead HY2 until the first interval.
+sb_urltest_warmup() {
+	(
+		api=127.0.0.1:9090
+		sec=$(uci_get clash_secret)
+		[ -n "$sec" ] || return 0
+		url=$(uci_get urltest_url)
+		[ -n "$url" ] || url=https://www.gstatic.com/generate_204
+		enc=$(printf '%s' "$url" | sed 's/:/%3A/g;s/\//%2F/g;s/?/%3F/g;s/&/%26/g;s/=/%3D/g')
+		i=0
+		while [ "$i" -lt 10 ]; do
+			sb_alive || {
+				sleep 1
+				i=$((i + 1))
+				continue
+			}
+			code=$(curl -sS -o /dev/null -w '%{http_code}' -m 12 \
+				-H "Authorization: Bearer $sec" \
+				"http://${api}/proxies/rvpn-urltest/delay?url=${enc}&timeout=5000" 2>/dev/null) || code=0
+			case "$code" in
+			200)
+				log "urltest warmup ok"
+				exit 0
+				;;
+			esac
+			sleep 1
+			i=$((i + 1))
+		done
+	) &
+}
+
+sb_wait_alive() {
+	# First check ~1s (was fixed sleep 2) — cold-start feels snappier when sing-box is quick.
+	i=0
+	while [ "$i" -lt 8 ]; do
+		sleep 1
+		if sb_alive; then
+			return 0
+		fi
+		i=$((i + 1))
+	done
+	return 1
+}
+
 sb_start() {
 	vpn=$(uci_get vpn_enabled)
 	[ "$vpn" = "1" ] || return 0
@@ -468,12 +545,12 @@ sb_start() {
 	"$SB_BIN" run -c "$RVPN_SB_JSON" >/tmp/rvpn/sing-box.log 2>&1 &
 	echo $! >"$RVPN_RUN/sing-box.pid"
 	chmod 600 "$RVPN_RUN/sing-box.pid" 2>/dev/null || true
-	sleep 2
-	if ! sb_alive; then
+	if ! sb_wait_alive; then
 		log "ERROR: sing-box failed to start"
 		tail -40 /tmp/rvpn/sing-box.log >>"$RVPN_LOG"
 		return 1
 	fi
+	sb_urltest_warmup
 	log "sing-box started"
 	return 0
 }
@@ -532,11 +609,11 @@ sb_reload_domains_inner() {
 	"$SB_BIN" run -c "$RVPN_SB_JSON" >/tmp/rvpn/sing-box.log 2>&1 &
 	echo $! >"$RVPN_RUN/sing-box.pid"
 	chmod 600 "$RVPN_RUN/sing-box.pid" "$RVPN_SB_JSON" 2>/dev/null || true
-	sleep 2
-	if ! sb_alive; then
+	if ! sb_wait_alive; then
 		log "ERROR: sing-box reload failed"
 		return 1
 	fi
+	sb_urltest_warmup
 	# Reconcile only when fail-open left DNS/nft wrong
 	dns_apply
 	nft_apply_vpn || log "WARN: nft vpn re-apply failed after domain reload"

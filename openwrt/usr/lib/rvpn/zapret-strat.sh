@@ -12,7 +12,8 @@ ZAP_STRAT_ACTIVE=$RVPN_RUN/zapret.strategy
 ZAP_STRAT_ARGS=$RVPN_RUN/zapret.args
 
 zapret_strat_default() {
-	echo general_alt11
+	# Rostelecom PPPoE: ALT9 fastest YT+DPI; fake_tls_auto often misses hostlist YT.
+	echo general_alt9
 }
 
 zapret_strat_id() {
@@ -54,11 +55,24 @@ zapret_hostlist_build() {
 	list_domains "$RVPN_DPI_USER" >>"$tmp" 2>/dev/null || true
 	fl=$ZAP_STRAT_DIR/lists/list-general.txt
 	[ -f "$fl" ] && list_domains "$fl" >>"$tmp"
-	# exclude
+	# exclude (exact OR subdomain of an excluded apex — e.g. cloudflare.com → challenges.cloudflare.com)
 	ex=$ZAP_STRAT_DIR/lists/list-exclude.txt
 	if [ -f "$ex" ] && [ -s "$tmp" ]; then
 		list_domains "$ex" 2>/dev/null | awk 'NF{print tolower($0)}' >"$tmp.ex"
-		awk 'NF{print tolower($0)}' "$tmp" | grep -vxFf "$tmp.ex" >"$tmp.f" || cp "$tmp" "$tmp.f"
+		awk 'NF{print tolower($0)}' "$tmp" | awk '
+			NR==FNR { ex[$0]=1; next }
+			{
+				d=$0
+				if (ex[d]) next
+				n=split(d, a, ".")
+				suf=a[n]; skip=0
+				for (i=n-1; i>=1; i--) {
+					suf=a[i] "." suf
+					if (ex[suf]) { skip=1; break }
+				}
+				if (!skip) print d
+			}
+		' "$tmp.ex" - >"$tmp.f" || cp "$tmp" "$tmp.f"
 		mv "$tmp.f" "$tmp"
 		rm -f "$tmp.ex"
 	fi
@@ -93,6 +107,12 @@ zapret_strat_resolve_args() {
 		\#\ ---*) break ;;
 		esac
 		arg=$line
+		# Flowseal .bat uses ^! (caret-escape); nfqws wants literal !
+		case "$arg" in
+		--dpi-desync-fake-tls=^!*)
+			arg="--dpi-desync-fake-tls=!"
+			;;
+		esac
 		case "$arg" in
 		--hostlist=HOSTLIST|--hostlist=\"HOSTLIST\")
 			arg="--hostlist=$hl"

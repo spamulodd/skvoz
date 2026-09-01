@@ -88,6 +88,7 @@ start_service() {
 	dns_apply
 	nft_apply_quic
 	nft_apply_doh
+	nft_apply_mss
 	adblock_apply 2>/dev/null || true
 
 	if ! wan_ok; then

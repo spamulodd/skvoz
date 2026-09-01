@@ -187,16 +187,46 @@ grep -q 'patreon.com' "$ROOT/openwrt/usr/share/rvpn/rules/patreon-domains.txt" \
 	&& ok "patreon domains file" || bad "patreon-domains missing"
 grep -E '^[[:space:]]*patreon\.com[[:space:]]*$' "$ROOT/openwrt/usr/share/rvpn/rules/vpn-domains.txt" \
 	&& bad "patreon still in vpn-domains (urltest)" || ok "patreon not in vpn-domains urltest"
-grep -q 'sb_register_tag' "$ROOT/openwrt/usr/lib/rvpn/singbox.sh" \
-	&& ok "patreon dedicated outbound" || bad "patreon route missing"
-grep -q 'fakeip-patreon' "$ROOT/openwrt/usr/lib/rvpn/singbox.sh" \
-	&& ok "patreon FakeIP pool" || bad "patreon FakeIP pool missing"
+grep -q 'Always eligible for urltest' "$ROOT/openwrt/usr/lib/rvpn/singbox.sh" \
+	&& bad "patreon still eligible for urltest" || ok "patreon excluded from urltest"
+grep -q 'role=cursor' "$ROOT/openwrt/usr/lib/rvpn/singbox.sh" \
+	&& ok "cursor dedicated TCP role" || bad "cursor role missing"
+grep -q 'cursor-domains.txt' "$ROOT/openwrt/usr/lib/rvpn/singbox.sh" \
+	&& ok "cursor-domains in singbox" || bad "cursor-domains not wired"
+grep -q 'youtube.com' "$ROOT/openwrt/usr/share/rvpn/rules/dpi.txt" \
+	&& ok "youtube in dpi (zapret)" || bad "youtube missing from dpi"
+grep -E '^[[:space:]]*youtube\.com[[:space:]]*$' "$ROOT/openwrt/usr/share/rvpn/rules/vpn-domains.txt" \
+	&& bad "youtube still in vpn-domains" || ok "youtube not FakeIP"
+grep -q 'general_alt9' "$ROOT/openwrt/usr/lib/rvpn/zapret-strat.sh" \
+	&& ok "zapret default ALT9" || bad "zapret default not ALT9"
+grep -q 'nft_apply_mss' "$ROOT/openwrt/usr/lib/rvpn/nft.sh" \
+	&& ok "PPPoE MSS clamp helper" || bad "MSS clamp missing"
+grep -q 'fakeip_fallback_rule' "$ROOT/openwrt/usr/lib/rvpn/singbox.sh" \
+	&& ok "FakeIP fallback after sniff" || bad "FakeIP fallback missing"
+grep -q 'role.*=.*patreon' "$ROOT/openwrt/usr/lib/rvpn/node-pool.sh" \
+	&& ok "pool skips disabling patreon node" || bad "pool may disable patreon"
+grep -q 'dns_patreon_synthetic_apply' "$ROOT/openwrt/usr/lib/rvpn/dns.sh" \
+	&& ok "patreon dnsmasq 198.19 synthetic" || bad "patreon dnsmasq synthetic missing"
+grep -q 'no role=patreon node' "$ROOT/openwrt/usr/lib/rvpn/singbox.sh" \
+	&& grep -q 'Patreon → direct' "$ROOT/openwrt/usr/lib/rvpn/singbox.sh" \
+	&& ok "patreon fail-closed to direct" || bad "patreon still falls back to urltest"
+grep 'patreon_out=rvpn-urltest' "$ROOT/openwrt/usr/lib/rvpn/singbox.sh" \
+	&& bad "patreon_out defaults to urltest" || ok "patreon_out not urltest default"
+grep -A20 'dns_heal_orphan()' "$ROOT/openwrt/usr/lib/rvpn/dns.sh" | grep -q 'dns_patreon_synthetic_clear' \
+	&& ok "heal_orphan clears Patreon synthetic" || bad "heal_orphan leaves Patreon 198.19"
+grep -A25 'dns_heal_orphan()' "$ROOT/openwrt/usr/lib/rvpn/dns.sh" | grep -q 'dns_patreon_synthetic_apply' \
+	&& ok "heal_orphan reapplies Patreon when healthy" || bad "heal_orphan no Patreon reapply"
+grep -q 'confdir_changed' "$ROOT/openwrt/usr/lib/rvpn/dns.sh" \
+	&& ok "confdir change forces dnsmasq restart" || bad "confdir change may skip restart"
 grep -q '198.19.0.0/16' "$ROOT/openwrt/usr/lib/rvpn/singbox.sh" \
-	&& ok "patreon FakeIP 198.19/16" || bad "patreon range missing"
+	&& ok "patreon IP pool 198.19/16" || bad "patreon range missing"
+grep -q 'type": "fakeip"' "$ROOT/openwrt/usr/lib/rvpn/singbox.sh" \
+	&& ! grep -qE 'fakeip-patreon|"tag": "fakeip-patreon"' "$ROOT/openwrt/usr/lib/rvpn/singbox.sh" \
+	&& ok "single FakeIP server only" || bad "multiple FakeIP servers"
 grep -q '198.18.0.0/16' "$ROOT/openwrt/usr/lib/rvpn/singbox.sh" \
-	&& ok "VPN FakeIP 198.18/16 early" || bad "VPN FakeIP fast pool missing"
+	&& ok "VPN FakeIP 198.18/16 pool" || bad "VPN FakeIP fast pool missing"
 grep -q 'fake_fast_j' "$ROOT/openwrt/usr/lib/rvpn/singbox.sh" \
-	&& ok "early FakeIP uses fast pool" || bad "early FakeIP pool missing"
+	&& ok "fake_fast pool var" || bad "fake_fast pool missing"
 
 # --- Telegram: VPN lists, not games/dpi; time100 stays off VPN ---
 grep -q 'cdn-telegram.org' "$ROOT/openwrt/usr/share/rvpn/rules/vpn-domains.txt" \
@@ -212,44 +242,80 @@ grep -E '^[[:space:]]*time100\.ru[[:space:]]*$' "$ROOT/openwrt/usr/share/rvpn/ru
 grep -q 'time100.ru' "$ROOT/openwrt/usr/share/rvpn/rules/dpi.txt" \
 	&& ok "time100.ru in dpi.txt" || bad "time100.ru missing from dpi"
 
-# --- App Store must stay DIRECT (FakeIP itunes/mzstatic hangs iOS App Store) ---
-grep -E '^[[:space:]]*(itunes\.apple\.com|mzstatic\.com|music\.apple\.com)[[:space:]]*$' \
+# --- App Store / iOS DNS: FakeIP domains only reject HTTPS/SVCB (global REFUSED breaks iOS lookups) ---
+grep -E '^[[:space:]]*(itunes\.apple\.com|mzstatic\.com|music\.apple\.com|apps\.apple\.com)[[:space:]]*$' \
 	"$ROOT/openwrt/usr/share/rvpn/rules/vpn-domains.txt" \
 	&& bad "App Store domain on VPN" || ok "App Store domains not on VPN"
 grep -q 'push.apple.com' "$ROOT/openwrt/usr/share/rvpn/rules/vpn-domains.txt" \
 	&& ok "APNs push on VPN" || bad "push.apple.com missing"
+grep -qiE 'apple\.com|itunes|mzstatic' "$ROOT/openwrt/usr/share/rvpn/rules/games-domains.txt" \
+	&& bad "Apple in games-domains (App Store experiment)" || ok "no Apple in games-domains"
+# Global reject breaks oversub.cloud / App Store host lookup on iOS — must be scoped to vpn_dom
+grep -q '{"query_type": \["HTTPS", "SVCB"\], "action": "reject"}' "$ROOT/openwrt/usr/lib/rvpn/singbox.sh" \
+	&& bad "global HTTPS/SVCB reject (breaks iOS DNS)" || ok "no global HTTPS reject"
+grep -q '"domain_suffix": \$vpn_dom, "query_type": \["HTTPS", "SVCB"\], "action": "reject"' \
+	"$ROOT/openwrt/usr/lib/rvpn/singbox.sh" \
+	&& ok "HTTPS reject scoped to vpn domains" || bad "HTTPS reject not scoped"
+grep -q "disable_quic '1'" "$ROOT/openwrt/etc/config/rvpn" \
+	&& ok "disable_quic default 1" || bad "disable_quic default changed"
 
-# --- sing-box: dns-in; early vpn_cidr+198.18/16; Patreon 198.19 after sniff ---
+# --- sing-box: dns-in; early cidr urltest; early 198.19 patreon; sniff; Cursor; FakeIP fallback ---
 grep -q '"inbound": \["dns-in"\]' "$ROOT/openwrt/usr/lib/rvpn/singbox.sh" \
 	&& ok "dns-in hijack first" || bad "dns-in hijack missing"
 grep -q 'early_ip_rule=' "$ROOT/openwrt/usr/lib/rvpn/singbox.sh" \
 	&& ok "singbox early vpn_cidr route" || bad "singbox early ip route"
 grep -q 'patreon_ip_rule=' "$ROOT/openwrt/usr/lib/rvpn/singbox.sh" \
-	&& ok "singbox Patreon FakeIP catch" || bad "Patreon IP catch missing"
-grep -q '"timeout": "200ms"' "$ROOT/openwrt/usr/lib/rvpn/singbox.sh" \
-	&& ok "singbox sniff 200ms" || bad "singbox sniff timeout"
+	&& ok "singbox Patreon IP catch" || bad "Patreon IP catch missing"
+grep -q '"timeout": "50ms"' "$ROOT/openwrt/usr/lib/rvpn/singbox.sh" \
+	&& ok "singbox sniff 50ms" || bad "singbox sniff timeout"
 din=$(grep -n '"inbound": \["dns-in"\]' "$ROOT/openwrt/usr/lib/rvpn/singbox.sh" | head -1 | cut -d: -f1)
+early=$(grep -n 'early_ip_rule' "$ROOT/openwrt/usr/lib/rvpn/singbox.sh" | tail -1 | cut -d: -f1)
+patip=$(grep -n 'patreon_ip_rule' "$ROOT/openwrt/usr/lib/rvpn/singbox.sh" | tail -1 | cut -d: -f1)
 sniff=$(grep -n '"action": "sniff"' "$ROOT/openwrt/usr/lib/rvpn/singbox.sh" | head -1 | cut -d: -f1)
 pat=$(grep -n 'patreon_dom.*"outbound"' "$ROOT/openwrt/usr/lib/rvpn/singbox.sh" | head -1 | cut -d: -f1)
-patip=$(grep -n 'patreon_ip_rule' "$ROOT/openwrt/usr/lib/rvpn/singbox.sh" | tail -1 | cut -d: -f1)
 priv=$(grep -n 'ip_is_private' "$ROOT/openwrt/usr/lib/rvpn/singbox.sh" | head -1 | cut -d: -f1)
 [ -n "$din" ] && [ -n "$sniff" ] && [ "$din" -lt "$sniff" ] \
 	&& ok "dns-in before sniff" || bad "dns-in order"
+[ -n "$early" ] && [ -n "$patip" ] && [ "$early" -lt "$patip" ] \
+	&& ok "vpn_cidr early before Patreon IP" || bad "Patreon IP before vpn_cidr"
+[ -n "$patip" ] && [ -n "$sniff" ] && [ "$patip" -lt "$sniff" ] \
+	&& ok "Patreon IP early (before sniff)" || bad "Patreon IP after sniff"
 [ -n "$sniff" ] && [ -n "$pat" ] && [ "$sniff" -lt "$pat" ] \
-	&& ok "sniff before patreon route" || bad "patreon before sniff"
-[ -n "$pat" ] && [ -n "$patip" ] && [ "$pat" -lt "$patip" ] \
-	&& ok "patreon domain before Patreon IP catch" || bad "Patreon IP before domain"
-[ -n "$patip" ] && [ -n "$priv" ] && [ "$patip" -lt "$priv" ] \
-	&& ok "Patreon FakeIP before ip_is_private" || bad "private before Patreon FakeIP"
-# Must NOT early-route whole /15 (would include Patreon 198.19)
-grep -n 'ip_route_json=' "$ROOT/openwrt/usr/lib/rvpn/singbox.sh" | head -5 | grep -q 'fake_fast' \
-	&& ok "early route uses fake_fast only" || bad "early route not fake_fast"
+	&& ok "sniff before patreon domain backup" || bad "patreon domain before sniff"
+grep -q 'fakeip_fallback_rule' "$ROOT/openwrt/usr/lib/rvpn/singbox.sh" \
+	&& ok "early FakeIP is fallback after domains" || bad "FakeIP fallback missing"
+grep -n 'fakeip_fallback_rule' "$ROOT/openwrt/usr/lib/rvpn/singbox.sh" | head -5 | grep -q 'fake_fast' \
+	&& ok "fallback uses fake_fast pool" || bad "fallback not fake_fast"
 grep -q 'up_mbps' "$ROOT/openwrt/usr/lib/rvpn/singbox.sh" \
 	&& ok "HY2 bandwidth hints" || bad "HY2 bandwidth hints"
 grep -q "hy2_up_mbps '0'" "$ROOT/openwrt/etc/config/rvpn" \
 	&& ok "HY2 bw default omit" || bad "HY2 bw default"
-grep -q "urltest_interval '2m'" "$ROOT/openwrt/etc/config/rvpn" \
-	&& ok "urltest default 2m" || bad "urltest interval default"
+grep -q "urltest_interval '1m'" "$ROOT/openwrt/etc/config/rvpn" \
+	&& ok "urltest default 1m" || bad "urltest interval default"
+grep -q "urltest_tolerance '30'" "$ROOT/openwrt/etc/config/rvpn" \
+	&& ok "urltest tolerance 30" || bad "urltest tolerance default"
+grep -Fq 'interrupt_exist_connections\":false' "$ROOT/openwrt/usr/lib/rvpn/singbox.sh" \
+	&& ok "urltest keep streams on switch" || bad "urltest interrupt streams"
+grep -q 'udp_timeout.: .5m' "$ROOT/openwrt/usr/lib/rvpn/singbox.sh" \
+	&& ok "vpn udp_timeout 5m" || bad "vpn udp_timeout missing"
+grep -q 'rewrite_ttl.: 600' "$ROOT/openwrt/usr/lib/rvpn/singbox.sh" \
+	&& ok "FakeIP rewrite_ttl 600" || bad "FakeIP rewrite_ttl"
+grep -q '"independent_cache": false' "$ROOT/openwrt/usr/lib/rvpn/singbox.sh" \
+	&& ok "dns independent_cache off" || bad "dns independent_cache"
+grep -q '"cache_capacity": 4096' "$ROOT/openwrt/usr/lib/rvpn/singbox.sh" \
+	&& ok "dns cache_capacity 4096" || bad "dns cache_capacity"
+grep -q '"store_rdrc": true' "$ROOT/openwrt/usr/lib/rvpn/singbox.sh" \
+	&& ok "cache store_rdrc" || bad "cache store_rdrc"
+grep -q 'tags.sorted' "$ROOT/openwrt/usr/lib/rvpn/singbox.sh" \
+	&& ok "urltest priority sort" || bad "urltest priority sort"
+grep -q 'sb_urltest_warmup' "$ROOT/openwrt/usr/lib/rvpn/singbox.sh" \
+	&& ok "urltest warmup after start" || bad "urltest warmup missing"
+grep -q 'connect_timeout.:.5s' "$ROOT/openwrt/usr/lib/rvpn/singbox.sh" \
+	&& ok "outbound connect_timeout 5s" || bad "connect_timeout missing"
+grep -q 'sb_wait_alive' "$ROOT/openwrt/usr/lib/rvpn/singbox.sh" \
+	&& ok "sb_wait_alive ready poll" || bad "sb_wait_alive missing"
+grep -q 'workers=4' "$ROOT/openwrt/usr/lib/rvpn/node-pool.sh" \
+	&& ok "pool probe workers default 4" || bad "pool workers default"
 grep -q 'update.restart' "$ROOT/openwrt/usr/lib/rvpn/update.sh" \
 	&& ok "OTA flags restart" || bad "OTA no restart flag"
 

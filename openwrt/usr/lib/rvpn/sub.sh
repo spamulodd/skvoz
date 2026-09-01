@@ -342,7 +342,10 @@ sub_uci_import_tsv() {
 			id=$(sub_uci_id "$sid" "${tag}_$c")
 		done
 		uci set "rvpn.$id=node"
-		uci set "rvpn.$id.enabled=1"
+		# Off by default — pool_run / pin picks alive foreign exits.
+		# Enabling all on every cron refresh flooded urltest with Moscow/Yota
+		# (lowest latency) and caused ping spikes under RKN pressure.
+		uci set "rvpn.$id.enabled=0"
 		uci set "rvpn.$id.tag=$tag"
 		uci set "rvpn.$id.type=$type"
 		uci set "rvpn.$id.server=$server"
@@ -369,17 +372,89 @@ sub_uci_import_tsv() {
 	echo "$n"
 }
 
+# Remember dedicated Patreon exit across wipe/reimport.
+sub_patreon_snapshot() {
+	_ps_server= _ps_tag=
+	for _id in $(uci -q show rvpn | sed -n 's/^rvpn\.\([^=]*\)=node$/\1/p'); do
+		[ "$(uci -q get "rvpn.$_id.role")" = "patreon" ] || continue
+		_ps_server=$(uci -q get "rvpn.$_id.server")
+		_ps_tag=$(uci -q get "rvpn.$_id.tag")
+		break
+	done
+	# Fallback: known Patreon tag from AEZA-isolated DE node
+	[ -n "$_ps_tag" ] || _ps_tag=reality-vpn-46
+}
+
+sub_patreon_restore() {
+	restored=0
+	for _id in $(uci -q show rvpn | sed -n 's/^rvpn\.\([^=]*\)=node$/\1/p'); do
+		_tag=$(uci -q get "rvpn.$_id.tag")
+		_srv=$(uci -q get "rvpn.$_id.server")
+		match=0
+		[ -n "$_ps_tag" ] && [ "$_tag" = "$_ps_tag" ] && match=1
+		[ -n "$_ps_server" ] && [ "$_srv" = "$_ps_server" ] && match=1
+		[ "$match" = 1 ] || continue
+		uci set "rvpn.$_id.role=patreon"
+		uci set "rvpn.$_id.enabled=1"
+		restored=1
+		log "sub: restored role=patreon on $_tag ($_srv)"
+		break
+	done
+	[ "$restored" = 1 ] || log "WARN: sub: could not restore patreon role after import"
+	uci commit rvpn
+}
+
+# Remember dedicated Cursor TCP exit (Reality) across wipe/reimport.
+sub_cursor_snapshot() {
+	_cs_server= _cs_tag=
+	for _id in $(uci -q show rvpn | sed -n 's/^rvpn\.\([^=]*\)=node$/\1/p'); do
+		[ "$(uci -q get "rvpn.$_id.role")" = "cursor" ] || continue
+		_cs_server=$(uci -q get "rvpn.$_id.server")
+		_cs_tag=$(uci -q get "rvpn.$_id.tag")
+		break
+	done
+	[ -n "$_cs_tag" ] || _cs_tag=reality-vpn-21
+}
+
+sub_cursor_restore() {
+	restored=0
+	for _id in $(uci -q show rvpn | sed -n 's/^rvpn\.\([^=]*\)=node$/\1/p'); do
+		_tag=$(uci -q get "rvpn.$_id.tag")
+		_srv=$(uci -q get "rvpn.$_id.server")
+		match=0
+		[ -n "$_cs_tag" ] && [ "$_tag" = "$_cs_tag" ] && match=1
+		[ -n "$_cs_server" ] && [ "$_srv" = "$_cs_server" ] && match=1
+		[ "$match" = 1 ] || continue
+		uci set "rvpn.$_id.role=cursor"
+		uci set "rvpn.$_id.enabled=1"
+		restored=1
+		log "sub: restored role=cursor on $_tag ($_srv)"
+		break
+	done
+	[ "$restored" = 1 ] || log "WARN: sub: could not restore cursor role after import"
+	uci commit rvpn
+}
+
 # Full refresh one subscription → UCI (does not restart VPN).
 sub_refresh() {
 	sid=$1
 	[ -n "$sid" ] || return 1
 	en=$(uci -q get "rvpn.$sid.enabled")
 	[ "$en" = "1" ] || { log "sub $sid: disabled"; return 0; }
+	sub_patreon_snapshot
+	sub_cursor_snapshot
 	raw=$(sub_fetch "$sid") || return 1
 	tsv=$(sub_parse "$sid" "$raw") || return 1
 	filtered=$RVPN_SUB_DIR/$sid.filtered.tsv
 	sub_filter_tsv "$sid" "$tsv" "$filtered" || return 1
 	sub_uci_import_tsv "$sid" "$filtered"
+	sub_patreon_restore
+	sub_cursor_restore
+	# Prefer foreign exits; moscow/yota/notrigger excluded inside pool_skip_tag
+	if [ -f /usr/lib/rvpn/node-pool.sh ]; then
+		. /usr/lib/rvpn/node-pool.sh
+		pool_run >/dev/null 2>&1 || true
+	fi
 }
 
 sub_refresh_all() {

@@ -1,12 +1,23 @@
-# Zapret DPI — only what still works well on real IPs with nfqws.
-# Strategy aligned with zapret-discord-youtube «general (ALT11)» (fake+multisplit, fooling=ts).
-# YouTube player/API/CDN → vpn-domains (FakeIP).
+# Zapret DPI — real IPs + nfqws. Rostelecom PPPoE: general_alt9 (YT+rutracker).
+# YouTube player/CDN here (not FakeIP). google.com/googleapis stay vpn-domains.
 # Rockstar Launcher / Social Club (real IP; FakeIP breaks obsolete mux.* hosts)
 rockstargames.com
 rsg.sc
 arkoselabs.com
 funcaptcha.com
 castle.io
+# YouTube (Rostelecom: nfqws ALT9/11; FakeIP not required)
+youtube.com
+youtu.be
+yt.be
+youtube-nocookie.com
+youtubekids.com
+ytimg.com
+googlevideo.com
+ggpht.com
+gvt1.com
+gvt2.com
+gvt3.com
 # Cinema / trackers
 hdrezka.ag
 hdrezka.me
@@ -19,9 +30,14 @@ rutracker.org
 rutracker.net
 rutracker.nl
 nnmclub.to
-# Fanfiction / AO3
-archiveofourown.org
-ao3.org
+# AO3 → vpn-domains (Rostelecom: DIRECT+nfqws timeout; CF via FakeIP).
 # Exact Moscow time (DPI/TLS drop on WAN; keep DIRECT + nfqws)
 time100.ru
 www.time100.ru
+# Proton — ISP sends RST without nfqws; keep DIRECT (also in games-domains).
+# Do NOT put on vpn-domains (datacenter exits also RST Proton).
+proton.me
+protonmail.com
+protonmail.ch
+pm.me
+# CurseForge: NOT here (nfqws breaks CF Turnstile). See games-domains + list-exclude.

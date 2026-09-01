@@ -23,11 +23,34 @@ nft_flush_doh() {
 	nft list table inet rvpn_dns >/dev/null 2>&1 && nft delete table inet rvpn_dns || true
 }
 
+nft_flush_mss() {
+	nft list table inet rvpn_mss >/dev/null 2>&1 && nft delete table inet rvpn_mss || true
+}
+
+# PPPoE WAN is 1492: LAN hosts send MSS 1460 and black-hole without clamp.
+nft_apply_mss() {
+	nft_flush_mss
+	if nft -f - <<'EOF'
+table inet rvpn_mss {
+	chain forward {
+		type filter hook forward priority -140; policy accept;
+		oifname "pppoe-wan" tcp flags syn / syn,rst tcp option maxseg size set rt mtu
+	}
+}
+EOF
+	then
+		log "nft PPPoE MSS clamp on pppoe-wan"
+	else
+		log "WARN: nft MSS clamp failed"
+	fi
+}
+
 nft_flush_all() {
 	nft_flush_zapret
 	nft_flush_vpn
 	nft_flush_quic
 	nft_flush_doh
+	nft_flush_mss
 	log "nft flushed"
 }
 
@@ -161,6 +184,8 @@ nft_apply_quic() {
 		skip_cidr="
 		iifname \"br-lan\" ip daddr @vpn_cidr accept"
 	fi
+	# Proton AG CDN (mail.proton.me etc.) — allow HTTP/3; global UDP/443 reject
+	# otherwise browsers stall on QUIC while TCP path is fine from the router.
 	if nft -f - <<EOF
 table inet rvpn_quic {
 $set_block
@@ -168,12 +193,13 @@ $set_block
 		type filter hook prerouting priority -155; policy accept;
 		iifname "br-lan" ip daddr $fake accept
 $skip_cidr
+		iifname "br-lan" ip daddr 185.70.40.0/22 accept
 		iifname "br-lan" meta l4proto udp udp dport 443 reject
 	}
 }
 EOF
 	then
-		log "nft QUIC reject (skip FakeIP/vpn_cidr)"
+		log "nft QUIC reject (skip FakeIP/vpn_cidr/proton)"
 	else
 		log "WARN: nft quic apply failed"
 	fi

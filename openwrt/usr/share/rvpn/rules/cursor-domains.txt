@@ -1,0 +1,7 @@
+# Cursor / Anysphere — FakeIP via vpn-domains, route to role=cursor (TCP Reality).
+# HY2 UDP on Rostelecom drops long-lived WS → infinite reconnect.
+cursor.com
+cursor.sh
+cursorapi.com
+anysphere.co
+workos.com

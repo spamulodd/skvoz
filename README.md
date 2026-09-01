@@ -47,8 +47,8 @@ flowchart TB
 | Слой | Когда | Примеры |
 |------|--------|---------|
 | **DIRECT** | private / игры / всё остальное | Steam, банки РФ, обычные сайты |
-| **zapret** | DPI на реальных IP | hdrezka, rutracker |
-| **VPN** | FakeIP по домену или TPROXY по IP | YouTube, Telegram, Meta, Discord, TikTok, LIB/atsu, AI, новости |
+| **zapret** | DPI на реальных IP | YouTube, hdrezka, rutracker |
+| **VPN** | FakeIP по домену или TPROXY по IP | Telegram, Meta, Discord, TikTok, LIB/atsu, Cursor/AI, AO3, новости |
 
 Подробная матрица: [`openwrt/usr/share/rvpn/rules/ROUTING.md`](openwrt/usr/share/rvpn/rules/ROUTING.md).
 
@@ -77,7 +77,7 @@ SKVOZ_EDITION=full curl -fsSL https://raw.githubusercontent.com/spamulodd/skvoz/
 
 | Edition | Flash | Состав |
 |---------|-------|--------|
-| **tiny** | 8–16 MB впритык | 1 стратегия ALT11, минимум списков |
+| **tiny** | 8–16 MB впритык | 1 стратегия ALT9, минимум списков |
 | **slim** | 16–32 MB | 4 стратегии + list-general |
 | **standard** | обычно | все стратегии Flowseal |
 | **full** | запас / USB | standard + markdown docs |

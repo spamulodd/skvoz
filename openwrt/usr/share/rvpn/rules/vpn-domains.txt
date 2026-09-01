@@ -6,24 +6,13 @@ github.com
 githubusercontent.com
 githubassets.com
 github.io
-# --- Google + YouTube (apex; mtalk* stays games DIRECT — Rockstar Social Club) ---
+# --- Google (API/Gemini stay VPN). YouTube player/CDN → dpi.txt (Rostelecom ALT9). ---
 # time100.ru → dpi.txt only (RU site; foreign VPN exits get TLS EOF)
 google.com
 googleapis.com
 gstatic.com
 googleusercontent.com
-googlevideo.com
 withgoogle.com
-ggpht.com
-gvt1.com
-gvt2.com
-gvt3.com
-youtube.com
-youtu.be
-yt.be
-youtube-nocookie.com
-youtubekids.com
-ytimg.com
 # Google AI hosts outside google.com apex
 ai.google.dev
 ai.google
@@ -128,6 +117,24 @@ perplexity.ai
 pplx.ai
 groq.com
 copilot.microsoft.com
+# Kimi / Moonshot (K2 agent desktop auth + API)
+kimi.com
+moonshot.cn
+# Cursor / Anysphere (ISP DNS poisons authenticator.cursor.sh → 8.x blackhole)
+cursor.com
+cursor.sh
+cursorapi.com
+anysphere.co
+workos.com
+# Extra model APIs (apex covers api.*)
+x.ai
+openrouter.ai
+deepseek.com
+mistral.ai
+together.ai
+fireworks.ai
+cohere.com
+cohere.ai
 # --- News ---
 meduza.io
 zona.media
@@ -141,10 +148,22 @@ reuters.com
 nytimes.com
 washingtonpost.com
 apnews.com
+# DeepStateMap (blocked/timeout on DIRECT from RU)
+deepstatemap.live
+# AO3 — Rostelecom DIRECT+zapret timeout; FakeIP+VPN works. Not dpi.
+archiveofourown.org
+ao3.org
 # --- Bug bounty / security (often CF/geo issues from RU) ---
 immunefi.com
 # --- GTA Script Hook / AB Software (DPI hangs /files downloads from RU) ---
 dev-c.com
+# Morphe (ReVanced-like APK site) — RU DPI truncates HTTPS mid-body on DIRECT
+morphe.software
+morphe-patches.software
+# CurseForge CDN only (jars). Site + CF Turnstile stay DIRECT (games-domains):
+# FakeIP/VPN → challenge OK then «waiting for origin»; DIRECT+nfqws → infinite spinner.
+# Site/challenges excluded from dpi (list-exclude); QUIC blocked on real CF IPs.
+forgecdn.net
 # Rockstar Launcher: NOT FakeIP — dead mux.* names become FakeIP blackholes and hang the app.
 # See games-domains.txt + dpi.txt (DIRECT + zapret).
 # Patreon: see patreon-domains.txt (dedicated node role=patreon — not FakeIP/urltest).
@@ -172,6 +191,27 @@ licdn.com
 lnkd.in
 # --- Misc often geo/CF-blocked ---
 medium.com
+# --- Microwork / crowdsourcing / AI labeling (CF/geo from RU) ---
+clickworker.com
+crowdgen.com
+appen.com
+telusinternational.ai
+telusinternational.com
+microworkers.com
+oneforma.com
+prolific.com
+prolific.co
+cloudresearch.com
+outlier.ai
+scale.com
+dataannotation.tech
+mindrift.ai
+toloka.ai
+toloka.com
+alignerr.com
+mercor.com
+micro1.ai
+# PayPal/Payoneer: leave DIRECT (FakeIP+VPN often breaks logins/payments)
 # --- nhentai (site + image CDN i*/t*.nhentai.net) ---
 nhentai.net
 # --- Geo-blocked manga / LIB family / atsu ---
