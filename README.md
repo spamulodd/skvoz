@@ -1,8 +1,16 @@
-# Skvoz
+# skvoz
+
+Policy-based routing for **OpenWrt**. LAN traffic is classified onto **direct**, **filtered**, and **tunneled** paths (nftables, TPROXY, packaging for OpenWrt 24+/25.x).
+
+Public framing: a router policy engine. Lab notes below are the original implementation notes.
+
+Repository: https://github.com/spamulodd/skvoz
+
+---
+
+# Skvoz (lab notes)
 
 Гибридный обход блокировок для OpenWrt: **zapret** (DPI / nfqws) + узкий **VPN** (sing-box, FakeIP + CIDR). Рунет, игры и остальной трафик идут напрямую.
-
-Репозиторий: https://github.com/spamulodd/skvoz
 
 ## Как это работает
 
