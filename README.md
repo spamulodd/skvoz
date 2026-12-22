@@ -1,26 +1,24 @@
 # skvoz
 
-Policy-based routing for **OpenWrt**. LAN traffic is classified onto **direct**, **filtered**, and **tunneled** paths (nftables, TPROXY, packaging for OpenWrt 24+/25.x).
-
-Public framing: a router policy engine. Lab notes below are the original implementation notes.
+Policy-based routing for **OpenWrt**. LAN traffic is classified onto **direct**, **filtered**, and **tunneled** paths (`nftables`, `TPROXY`, packaging for OpenWrt 24+/25.x).
 
 Repository: https://github.com/spamulodd/skvoz
 
 ---
 
-# Skvoz (lab notes)
+# Skvoz (implementation notes)
 
-Гибридный обход блокировок для OpenWrt: **zapret** (DPI / nfqws) + узкий **VPN** (sing-box, FakeIP + CIDR). Рунет, игры и остальной трафик идут напрямую.
+Hybrid policy routing engine for OpenWrt combining **zapret** (DPI / `nfqws`) + selective **VPN** (`sing-box`, FakeIP + CIDR). Local traffic, gaming, and everything else go directly over WAN.
 
-## Как это работает
+## How it works
 
 ```mermaid
 flowchart TB
-  subgraph LAN["Домашняя сеть"]
-    C[Клиент: браузер / Telegram / игры]
+  subgraph LAN["Home Network"]
+    C["Client: browser / messaging / gaming"]
   end
 
-  subgraph R["Роутер OpenWrt · Skvoz"]
+  subgraph R["OpenWrt Router · Skvoz"]
     DNS["dnsmasq<br/>filter_aaaa + DoH/DoT block"]
     FIP["FakeIP 198.18.0.0/15<br/>vpn-domains + vpn-user"]
     NFT{"nft prerouting"}
@@ -30,87 +28,87 @@ flowchart TB
     SB["sing-box urltest<br/>Hysteria2 / VLESS…"]
   end
 
-  subgraph OUT["Выход"]
-    WAN["Прямой WAN"]
-    VPS["VPS за границей"]
-    NET["Интернет"]
+  subgraph OUT["Egress"]
+    WAN["Direct WAN"]
+    VPS["External VPS"]
+    NET["Internet"]
   end
 
   C --> DNS
-  DNS -->|домен из vpn-списков| FIP
-  DNS -->|остальное| NFT
+  DNS -->|domain in VPN lists| FIP
+  DNS -->|other| NFT
   FIP --> NFT
   C --> NFT
 
-  NFT -->|FakeIP или vpn-cidr| TP
-  NFT -->|прочий UDP/443| Q
+  NFT -->|FakeIP or vpn-cidr| TP
+  NFT -->|other UDP/443| Q
   Q -->|reject| C
-  NFT -->|остальной TCP/UDP| WAN
+  NFT -->|remaining TCP/UDP| WAN
 
   TP --> SB --> VPS --> NET
   WAN -->|hostlist dpi.txt| Z --> NET
-  WAN -->|игры / рунет / default| NET
+  WAN -->|gaming / local / default| NET
 ```
 
-| Слой | Когда | Примеры |
-|------|--------|---------|
-| **DIRECT** | private / игры / всё остальное | Steam, банки РФ, обычные сайты |
-| **zapret** | DPI на реальных IP | YouTube, hdrezka, rutracker |
-| **VPN** | FakeIP по домену или TPROXY по IP | Telegram, Meta, Discord, TikTok, LIB/atsu, Cursor/AI, AO3, новости |
+| Layer | When | Examples |
+|-------|------|----------|
+| **DIRECT** | private / gaming / everything else | Steam, local sites / banking, regular traffic |
+| **zapret** | DPI-filtered hosts on real IPs | Video streaming, DPI-filtered domains (`dpi.txt`) |
+| **VPN** | FakeIP by domain or TPROXY by IP | Telegram, Meta, Discord, TikTok, AI/dev tools, news (`vpn-domains.txt` + `vpn-cidr.txt`) |
 
-Подробная матрица: [`openwrt/usr/share/rvpn/rules/ROUTING.md`](openwrt/usr/share/rvpn/rules/ROUTING.md).
+Detailed matrix: [`openwrt/usr/share/rvpn/rules/ROUTING.md`](openwrt/usr/share/rvpn/rules/ROUTING.md).
 
-## Требования
+## Requirements
 
-- OpenWrt 24+/25.x (apk или opkg)
-- `sing-box` (VPN-слой)
-- `nfqws` под вашу CPU → `/opt/rvpn/nfqws` (в пакет не входит)
+- OpenWrt 24+/25.x (`apk` or `opkg`)
+- `sing-box` (VPN layer)
+- `nfqws` binary for your router CPU → `/opt/rvpn/nfqws` (not bundled)
 - `libnetfilter-queue`, `kmod-nft-queue`, `kmod-nft-tproxy`
 
-## Установка (одна команда на роутере)
+## Installation (single command on the router)
 
-Нужен root и доступ в интернет (если GitHub режет — `SKVOZ_URL` / зеркало).
+Requires root and internet access (if GitHub is throttled, override with `SKVOZ_URL` or a mirror).
 
 ```sh
-# обычный роутер (edition=standard)
+# standard router (edition=standard)
 curl -fsSL https://raw.githubusercontent.com/spamulodd/skvoz/main/tools/install.sh | sh
 
-# мало flash
+# low flash storage
 SKVOZ_EDITION=tiny curl -fsSL https://raw.githubusercontent.com/spamulodd/skvoz/main/tools/install.sh | sh
 SKVOZ_EDITION=slim curl -fsSL https://raw.githubusercontent.com/spamulodd/skvoz/main/tools/install.sh | sh
 
-# полный пакет + docs
+# full bundle + docs
 SKVOZ_EDITION=full curl -fsSL https://raw.githubusercontent.com/spamulodd/skvoz/main/tools/install.sh | sh
 ```
 
-| Edition | Flash | Состав |
-|---------|-------|--------|
-| **tiny** | 8–16 MB впритык | 1 стратегия ALT9, минимум списков |
-| **slim** | 16–32 MB | 4 стратегии + list-general |
-| **standard** | обычно | все стратегии Flowseal |
-| **full** | запас / USB | standard + markdown docs |
+| Edition | Flash | Contents |
+|---------|-------|----------|
+| **tiny** | 8–16 MB tight | 1 ALT9 strategy, minimal lists |
+| **slim** | 16–32 MB | 4 strategies + list-general |
+| **standard** | typical | all Flowseal strategies |
+| **full** | generous / USB | standard + markdown docs |
 
-Подробно: [`tools/release-editions.md`](tools/release-editions.md).
+Details: [`tools/release-editions.md`](tools/release-editions.md).
 
-Скрипт скачает `skvoz-VERSION-<edition>.tar.gz`, поставит deps, `nfqws` по arch, напечатает UI URL + Password → мастер в браузере.
+The script downloads `skvoz-VERSION-<edition>.tar.gz`, installs dependencies and `nfqws` for the target arch, then prints the UI URL and password for the browser wizard.
 
 ```sh
 git clone https://github.com/spamulodd/skvoz.git && cd skvoz && sh tools/install.sh
 SKVOZ_URL='https://…/skvoz-0.2.0-slim.tar.gz' sh install.sh
 ```
 
-### Обновления («апстор») через VPN
+### Updates over VPN
 
-GitHub часто режется DPI. Когда VPN включён, `rvpnctl update`, `zapret-sync`, `nfqws-fetch`, `cidr-sync` ходят в GitHub через **sing-box mixed** `127.0.0.1:10808` (домены `github.com` / `githubusercontent.com` в VPN-списке).
+When GitHub traffic is impacted by DPI and the VPN layer is active, `rvpnctl update`, `zapret-sync`, `nfqws-fetch`, and `cidr-sync` route GitHub requests through the **sing-box mixed** proxy at `127.0.0.1:10808` (`github.com` / `githubusercontent.com` in the VPN list).
 
 ```sh
 rvpnctl update-check
-rvpnctl update          # тот же edition из /usr/share/rvpn/EDITION
+rvpnctl update          # same edition from /usr/share/rvpn/EDITION
 ```
 
-Если VPN ещё нет — update может упасть и поставить `update.pending`; после `enable-vpn` повтор подтянется сам.
+If VPN is not enabled yet, an update may fail and set `update.pending`; after `enable-vpn` it retries automatically.
 
-Сборка всех edition + текст для GitHub Release:
+Build all editions and generate GitHub Release notes:
 
 ```sh
 sh tools/build-release.sh 0.2.0
@@ -119,34 +117,34 @@ sh tools/build-release.sh 0.2.0
 gh release create v0.2.0 dist/skvoz-0.2.0-*.tar.gz --notes-file dist/RELEASE-NOTES-0.2.0.md
 ```
 
-## Настройка VPN
+## VPN Configuration
 
-Нужен VPS за границей с **Hysteria2** или **VLESS+Reality**. Слои по умолчанию выключены — сначала нода, потом `enable-vpn`.
+Requires an external VPS running **Hysteria2** or **VLESS+Reality**. Layers are disabled by default — configure a node first, then run `enable-vpn`.
 
-### 1. Нода Hysteria2 (типичный вариант)
+### 1. Hysteria2 node (typical setup)
 
-SSH на роутер:
+SSH into the router:
 
 ```sh
-uci set rvpn.vps_hy2.server='IP_ВАШЕГО_VPS'
+uci set rvpn.vps_hy2.server='YOUR_VPS_IP'
 uci set rvpn.vps_hy2.port='433'
-uci set rvpn.vps_hy2.password='ПАРОЛЬ_HY2'
+uci set rvpn.vps_hy2.password='HY2_PASSWORD'
 uci set rvpn.vps_hy2.sni='bing.com'
-uci set rvpn.vps_hy2.insecure='0'    # 1 только если самоподписанный TLS
+uci set rvpn.vps_hy2.insecure='0'    # 1 only for self-signed TLS
 uci set rvpn.vps_hy2.enabled='1'
 uci commit rvpn
 ```
 
-Или правьте `/etc/config/rvpn` вручную — секция `config node 'vps_hy2'`.
+Or edit `/etc/config/rvpn` directly under `config node 'vps_hy2'`.
 
-### 2. Нода VLESS + Reality (добавить секцию)
+### 2. VLESS + Reality node (add section)
 
 ```sh
 uci set rvpn.vps_vless=node
 uci set rvpn.vps_vless.enabled='1'
 uci set rvpn.vps_vless.tag='vps-vless'
 uci set rvpn.vps_vless.type='vless'
-uci set rvpn.vps_vless.server='IP_VPS'
+uci set rvpn.vps_vless.server='VPS_IP'
 uci set rvpn.vps_vless.port='443'
 uci set rvpn.vps_vless.uuid='UUID'
 uci set rvpn.vps_vless.sni='www.cloudflare.com'
@@ -155,39 +153,39 @@ uci set rvpn.vps_vless.reality_short_id='SHORT_ID'
 uci commit rvpn
 ```
 
-Несколько включённых нод → sing-box **urltest** выбирает быстрейшую.
+When multiple nodes are enabled, `sing-box` **urltest** automatically picks the fastest one.
 
-### 3. Проверка конфига и включение
+### 3. Validate config and enable
 
 ```sh
-rvpnctl gen-config          # должен сказать OK
-rvpnctl enable-vpn          # поднимет sing-box + FakeIP + nft
+rvpnctl gen-config          # should print OK
+rvpnctl enable-vpn          # starts sing-box + FakeIP + nft
 rvpnctl status              # vpn_running=1, wan_ok=1
 ```
 
-Проверка с роутера:
+Verify from the router:
 
 ```sh
 nslookup www.youtube.com 127.0.0.1          # → 198.18.x.x
 curl -x socks5h://127.0.0.1:10808 -I https://www.youtube.com/
 ```
 
-### 4. UI
+### 4. Web UI
 
 ```text
 http://192.168.1.1:81/
 ```
 
-Токен (скопировать целиком):
+Fetch the full UI token:
 
 ```sh
 rvpnctl ui-secret
-# или: uci get rvpn.main.ui_secret
+# or: uci get rvpn.main.ui_secret
 ```
 
-В UI: тумблеры слоёв, health, пресеты, подписки, pool probe/optimize, lookup «куда идёт домен», add/del по слоям, adblock update/allow, CIDR sync, live counts, sparkline нагрузки.
+UI features: layer toggles, health checks, presets, subscriptions, pool probe/optimize, domain routing lookup, add/remove per layer, adblock update/allowlist, CIDR sync, live counters, and load sparkline.
 
-### 5. Свои домены в VPN
+### 5. Custom VPN domains
 
 ```sh
 rvpnctl add-domain example.com
@@ -195,51 +193,51 @@ rvpnctl del-domain example.com
 rvpnctl list-domains
 ```
 
-Список пользователя: `/usr/share/rvpn/rules/vpn-user.txt` (не затирается обновлением shipped-списков).
+User list path: `/usr/share/rvpn/rules/vpn-user.txt` (preserved across shipped-list updates).
 
-### 6. Zapret (опционально, параллельно с VPN)
+### 6. Zapret (optional, alongside VPN)
 
 ```sh
-# бинарник под CPU роутера:
+# binary matching your router CPU:
 cp nfqws /opt/rvpn/nfqws && chmod +x /opt/rvpn/nfqws
 rvpnctl enable-zapret
 ```
 
-## Списки маршрутизации
+## Routing Lists
 
-| Файл | Назначение |
-|------|------------|
-| `vpn-domains.txt` | FakeIP → VPN (базовый набор) |
-| `vpn-user.txt` | FakeIP → VPN (ваши домены) |
+| File | Purpose |
+|------|---------|
+| `vpn-domains.txt` | FakeIP → VPN (base set) |
+| `vpn-user.txt` | FakeIP → VPN (custom user domains) |
 | `vpn-cidr.txt` | IP → VPN (Telegram DC/media, Meta) |
-| `dpi.txt` | zapret hostlist |
+| `dpi.txt` | `zapret` hostlist |
 | `games-domains.txt` | DIRECT |
-| `doh-cidr.txt` | блок публичных DoH |
+| `doh-cidr.txt` | public DoH blocklist |
 
 ```sh
-sh tools/sync-vpn-cidr.sh        # обновить VPN CIDR (Telegram + Meta/X/Discord ASN)
-# на роутере: rvpnctl sync-cidr  (еженедельный cron skvoz-cidr)
+sh tools/sync-vpn-cidr.sh        # refresh VPN CIDRs (Telegram + Meta/X/Discord ASNs)
+# on router: rvpnctl sync-cidr   (weekly cron: skvoz-cidr)
 ```
 
 ## `rvpnctl`
 
-| Команда | Действие |
-|---------|----------|
-| `status` | Слои, процессы, nft |
-| `start` / `stop` / `restart` | Сервис |
-| `enable-vpn` / `disable-vpn` | VPN |
-| `enable-zapret` / `disable-zapret` | zapret |
-| `gen-config` | Пересобрать sing-box.json |
-| `add-domain` / `del-domain` / `list-domains` | Быстрый VPN-домен |
-| `ui-secret` | Показать токен UI |
-| `log [N]` | Лог |
+| Command | Action |
+|---------|--------|
+| `status` | Layers, processes, nft state |
+| `start` / `stop` / `restart` | Service control |
+| `enable-vpn` / `disable-vpn` | VPN layer |
+| `enable-zapret` / `disable-zapret` | `zapret` layer |
+| `gen-config` | Rebuild `sing-box.json` |
+| `add-domain` / `del-domain` / `list-domains` | Manage custom VPN domains |
+| `ui-secret` | Print UI token |
+| `log [N]` | Show logs |
 
-## Защиты DNS и fail-open
+## DNS Protection and Fail-Open
 
-При включённом zapret или VPN: `filter_aaaa`, блок DoH/DoT, redirect DNS LAN→роутер, QUIC reject (кроме FakeIP/`vpn_cidr`).
+When `zapret` or VPN is active: `filter_aaaa`, DoH/DoT blocking, LAN→router DNS redirect, and QUIC reject (except FakeIP/`vpn_cidr`).
 
-Если sing-box падает — watchdog убирает FakeIP, интернет остаётся. Stop: nft flush **до** kill процессов.
+If `sing-box` crashes, the watchdog removes FakeIP rules so plain internet stays up. On stop, `nft` rules are flushed **before** killing processes.
 
-## Лицензия
+## License
 
-MIT — см. [LICENSE](LICENSE).
+MIT — see [LICENSE](LICENSE).
