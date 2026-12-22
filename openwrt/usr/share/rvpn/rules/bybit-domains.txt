@@ -1,0 +1,8 @@
+# Bybit — DIRECT (real DNS, WAN). Not SOCKS, not FakeIP, not urltest.
+bybit.com
+bytick.com
+bycsi.com
+bybitglobal.com
+bybit.eu
+bybit.az
+announcements.bybit.com

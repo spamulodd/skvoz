@@ -6,12 +6,16 @@ github.com
 githubusercontent.com
 githubassets.com
 github.io
-# --- Google (API/Gemini stay VPN). YouTube player/CDN → dpi.txt (Rostelecom ALT9). ---
-# time100.ru → dpi.txt only (RU site; foreign VPN exits get TLS EOF)
+# Cloudflare Pages (CF SYN-drop on Rostelecom; covers rezeroatlas.pages.dev)
+pages.dev
+# --- Google (Gemini/API stay VPN). Drive/Play/YT: games-domains + dpi.txt ---
+# googleusercontent.com / gstatic.com / drive.* / Play CDN → games-domains (DIRECT)
+# Apex stays VPN; Play hosts override via games_dom before this FakeIP rule.
 google.com
 googleapis.com
-gstatic.com
-googleusercontent.com
+# Video CDN only. Site/thumbs/player stay DIRECT+zapret. Rostelecom GGC
+# (sn-*-n8ml → 37.79.x) drops SYN; zapret never sees TLS. HY2 from FI works.
+googlevideo.com
 withgoogle.com
 # Google AI hosts outside google.com apex
 ai.google.dev
@@ -57,15 +61,8 @@ twimg.com
 t.co
 pscp.tv
 tweetdeck.com
-# --- Discord (gateway/media via apex; activities companion) ---
-discord.com
-discord.gg
-discordapp.com
-discord.media
-discordapp.net
-discordstatus.com
-discord.co
-discord-activities.com
+# --- Discord — see discord-domains.txt (FakeIP merge + Reality TCP for voice UDP) ---
+# Kept here as fallback if discord-domains missing; prefer discord-domains.txt.
 # --- TikTok (CDN + ByteDance overseas / notify companions) ---
 tiktok.com
 tiktokv.com
@@ -73,15 +70,29 @@ tiktokcdn.com
 tiktokcdn-us.com
 tiktokcdn-eu.com
 tiktokv.eu
+tiktokv.us
+tiktokw.eu
+tiktokw.us
+ttwstatic.com
+muscdn.com
 musical.ly
 byteoversea.com
 ibytedtos.com
+ibyteimg.com
+byteimg.com
+bytegecko.com
+bytefcdn-oversea.com
+bytefcdn-ttpeu.com
+bytefcdn-sg.com
+sgsnssdk.com
 ttlivecdn.com
+v16m-default.akamaized.net
+ecdnx.com
 tiktokglobalshop.com
 snssdk.com
 isnssdk.com
 capcut.com
-# --- Spotify (covers: scdn/spotifycdn; audio edges) ---
+# --- Spotify (FakeIP here; exit is role=spotify via spotify-domains.txt) ---
 spotify.com
 spoti.fi
 scdn.co
@@ -90,13 +101,7 @@ spotifycdn.net
 pscdn.co
 audio-ak-spotify-com.akamaized.net
 heads-ak-spotify-com.akamaized.net
-# --- Twitch ---
-twitch.tv
-twitchcdn.net
-ttvnw.net
-jtvnw.net
-ttvstatic.com
-ext-twitch.tv
+# --- Twitch → twitch-domains.txt (FakeIP + Reality; HY2 HLS times out) ---
 # --- SoundCloud ---
 soundcloud.com
 sndcdn.com
@@ -120,12 +125,38 @@ copilot.microsoft.com
 # Kimi / Moonshot (K2 agent desktop auth + API)
 kimi.com
 moonshot.cn
-# Cursor / Anysphere (ISP DNS poisons authenticator.cursor.sh → 8.x blackhole)
-cursor.com
-cursor.sh
-cursorapi.com
-anysphere.co
-workos.com
+# Cursor / Anysphere — see cursor-domains.txt (merged into FakeIP automatically)
+# Ubisoft Connect is DIRECT (games-domains.txt). VPN datacenter IP + direct
+# Arkose captcha is a split path and the login API answers "try again later".
+massive-entertainment.com
+r6.com
+r6stats.com
+rainbow6.com
+rainbowsix.com
+rainbowsixsiege.com
+# --- Supercell (all titles: CoC, CR, BS, Hay Day, Boom Beach, Squad Busters, mo.co) ---
+# Official + game apex (supercell.com covers inbox/cdn/id/accounts/store.*). Helpshift: subdomain only.
+supercell.com
+supercell.net
+supercellid.com
+supercellstore.com
+supercellgames.com
+supercellcreators.com
+seeurlpcl.com
+supercell.helpshift.com
+clashofclans.com
+clashroyale.com
+clashroyaleapp.com
+brawlstars.com
+brawlstarsgame.com
+boombeach.com
+hayday.com
+haydaygame.com
+squadbusters.com
+squadbustersgame.com
+clash.com
+clashmini.com
+mo.co
 # Extra model APIs (apex covers api.*)
 x.ai
 openrouter.ai
@@ -150,9 +181,21 @@ washingtonpost.com
 apnews.com
 # DeepStateMap (blocked/timeout on DIRECT from RU)
 deepstatemap.live
+# Rutracker: all tested nfqws strategies time out; HY2 returns the site.
+rutracker.org
 # AO3 — Rostelecom DIRECT+zapret timeout; FakeIP+VPN works. Not dpi.
 archiveofourown.org
 ao3.org
+# SponsorBlock (sponsor.ajay.app) — CF: homepage hangs mid-body on DIRECT
+ajay.app
+# Rumble — CF 403 on DIRECT from RU; video CDN on rumble.cloud / rmbl.ws
+rumble.com
+rumble.cloud
+rmbl.ws
+# Sweezy Cursors — CF (cdn.sweezy-cursors.com covered by suffix)
+sweezy-cursors.com
+sweezy-wallpapers.com
+sweezy.community
 # --- Bug bounty / security (often CF/geo issues from RU) ---
 immunefi.com
 # --- GTA Script Hook / AB Software (DPI hangs /files downloads from RU) ---
@@ -160,9 +203,8 @@ dev-c.com
 # Morphe (ReVanced-like APK site) — RU DPI truncates HTTPS mid-body on DIRECT
 morphe.software
 morphe-patches.software
-# CurseForge CDN only (jars). Site + CF Turnstile stay DIRECT (games-domains):
-# FakeIP/VPN → challenge OK then «waiting for origin»; DIRECT+nfqws → infinite spinner.
-# Site/challenges excluded from dpi (list-exclude); QUIC blocked on real CF IPs.
+# CurseForge site + jar CDN. Turnstile (challenges.cloudflare.com) and Overwolf stay DIRECT.
+curseforge.com
 forgecdn.net
 # Rockstar Launcher: NOT FakeIP — dead mux.* names become FakeIP blackholes and hang the app.
 # See games-domains.txt + dpi.txt (DIRECT + zapret).
@@ -174,9 +216,7 @@ push.apple.com
 
 # FCM / Crashlytics HTTPS: under googleapis.com / google.com. mtalk → games-domains.
 firebase-settings.crashlytics.com
-# --- Microsoft WNS (Windows toast / app push) ---
-notify.windows.com
-wns.windows.com
+# --- Microsoft WNS — DIRECT via games-domains (windows.com); VPN exit breaks Store/Download ---
 # --- Notion / Figma / Canva (CDN companions) ---
 notion.so
 notion.site
@@ -214,6 +254,23 @@ micro1.ai
 # PayPal/Payoneer: leave DIRECT (FakeIP+VPN often breaks logins/payments)
 # --- nhentai (site + image CDN i*/t*.nhentai.net) ---
 nhentai.net
+# --- rule34scroll / rule34 (CF mid-body hang on DIRECT; media CDNs) ---
+rule34scroll.app
+rule34.xxx
+rule34.pw
+# --- Pornhub (site + CDN; VPN exit — no RU VK OAuth) ---
+pornhub.com
+pornhub.org
+pornhub.net
+pornhubpremium.com
+phncdn.com
+phprcdn.com
+phstatic.com
+pbwstatic.com
+nsimg.net
+trafficjunky.com
+phn.io
+h-stats.com
 # --- Geo-blocked manga / LIB family / atsu ---
 atsu.moe
 hentailib.me
@@ -226,3 +283,84 @@ ranobelib.me
 yaoilib.me
 lib.social
 imglib.info
+# Ahen (x.ahen.me / z.ahen.me); CDN SAN from cert
+ahen.me
+staticahen.aaa200.one
+# Geode mod index (api.geode-sdk.org). DIRECT gets TCP reset in the game client.
+geode-sdk.org
+# Mega Hack by absolllute (store + installer API). Wildcard cert.
+absolllute.com
+# Sherlok bot. DIRECT to the apex times out; wildcard cert covers subdomains.
+sherlokbot.net
+# Luma Labs (auth.lumalabs.ai + site). Suffix covers auth and other hostnames.
+lumalabs.ai
+# --- Viber (chat, media, stickers, calls) ---
+# Suffix covers chatapi / media / content.cdn / dl-media / pgws / ptt.
+# Call UDP to raw IPs is tproxied by port in nft.sh (not by CIDR: AWS edges rotate).
+viber.com
+viber.co
+viber.me
+vbcdn.com
+vbcdn.net
+# --- Zoom (meetings, phone, webinars, events, ZDM, whiteboard, chat) ---
+# Suffix covers zdmapi.zoom.us and the rest of the official *.zoom.us / *.zoom.com set.
+# Media by IP is in vpn-cidr.txt (Zoom publishes those ranges separately).
+zoom.us
+zoom.com
+zoomgov.com
+zoom.com.cn
+zoom.cn
+zoomcrc.com
+zoomonprem.com
+zoomstatus.com
+# LiveTerminal (CloudFront hangs mid-body at ~15 KB on DIRECT; suffix covers app/docs/get/fp)
+liveterminal.ai
+# Whop (geo-blocked 403 in RU; suffix covers img-v2-prod/assets/api.whop.com)
+whop.com
+whop.io
+# Didit (verify.didit.me behind CloudFront hangs mid-body on DIRECT; suffix covers *.didit.me)
+didit.me
+# Apify (AWS/CloudFront hangs mid-body at ~16 KB on DIRECT; suffix covers mcp/console/console-backend/api.apify.com)
+apify.com
+apifyusercontent.com
+# Unsplash (Fastly IPs time out on DIRECT; suffix covers images/plus/api/static.unsplash.com)
+unsplash.com
+unsplash-assets.imgix.net
+# LaborX & Bountycaster (Cloudflare mid-body hang at ~25 KB on DIRECT / Web3 freelance)
+laborx.com
+bountycaster.xyz
+# WorkingAsync (Vercel 216.198.79.1 hangs mid-body at ~21 KB on DIRECT)
+workingasync.io
+# --- ATS & application forms ---
+ashbyhq.com
+ashbyprd.com
+greenhouse.io
+lever.co
+teamtailor.com
+hibob.com
+workable.com
+breezy.hr
+smartrecruiters.com
+workday.com
+myworkdayjobs.com
+recruitee.com
+bamboohr.com
+tally.so
+typeform.com
+# --- Global remote job boards & Web3 bounties ---
+wetheflywheel.com
+futo.tech
+defined.net
+paidadscoaching.com
+superteam.fun
+dework.xyz
+agentizable.ai
+web3.career
+cryptojobslist.com
+cryptocurrencyjobs.co
+remoteok.com
+remotive.com
+himalayas.app
+workingnomads.com
+wellfound.com
+ycombinator.com

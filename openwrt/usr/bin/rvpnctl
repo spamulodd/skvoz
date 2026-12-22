@@ -32,7 +32,9 @@ status)
 	echo "disable_quic=$(uci -q get rvpn.main.disable_quic)"
 	adblock_status_line
 	echo "dns_mode=$(cat /tmp/rvpn/dns.applied 2>/dev/null || echo off)"
-	if [ -f /tmp/rvpn/nfqws.pid ] && kill -0 "$(cat /tmp/rvpn/nfqws.pid 2>/dev/null)" 2>/dev/null; then
+	if [ -f "${RVPN_NFQ_RUN}/nfqws.pid" ] && kill -0 "$(cat "${RVPN_NFQ_RUN}/nfqws.pid" 2>/dev/null)" 2>/dev/null; then
+		echo "nfqws: running pid=$(cat "${RVPN_NFQ_RUN}/nfqws.pid")"
+	elif [ -f /tmp/rvpn/nfqws.pid ] && kill -0 "$(cat /tmp/rvpn/nfqws.pid 2>/dev/null)" 2>/dev/null; then
 		echo "nfqws: running pid=$(cat /tmp/rvpn/nfqws.pid)"
 	elif pgrep -af '^/opt/rvpn/nfqws' >/dev/null 2>&1; then
 		pgrep -af '^/opt/rvpn/nfqws'
@@ -41,6 +43,20 @@ status)
 	fi
 	pgrep -af '/tmp/rvpn/sing-box.json' 2>/dev/null || echo "sing-box: not running"
 	nft list tables 2>/dev/null | grep rvpn || echo "nft: no rvpn tables"
+	if [ -f /usr/lib/rvpn/bulk-wg.sh ]; then
+		# shellcheck source=/dev/null
+		. /usr/lib/rvpn/bulk-wg.sh
+		if bulk_wg_enabled; then
+			age=$(bulk_wg_handshake_age 2>/dev/null || echo n/a)
+			if bulk_wg_active; then
+				echo "bulk_wg: active iface=$(bulk_wg_iface) mark=$(bulk_wg_mark) table=$(bulk_wg_table) handshake=${age}s"
+			else
+				echo "bulk_wg: enabled but down (FakeIP fallback) handshake=${age}s"
+			fi
+		else
+			echo "bulk_wg: off (HY2/FakeIP fallback)"
+		fi
+	fi
 	;;
 start)
 	RVPN_CLEAR_HOLD=1 svc start

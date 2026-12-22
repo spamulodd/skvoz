@@ -108,7 +108,10 @@ EOF
 	echo "# --- Twitter / X (AS13414) ---"
 	[ -f "$WORK/as13414.v4" ] && cat "$WORK/as13414.v4"
 	echo "# --- Discord voice / RTC (AS49544 i3D; CF edge stays on domains) ---"
-	[ -f "$WORK/as49544.v4" ] && cat "$WORK/as49544.v4"
+	# RU voice region is observed in Discord ICE but may be absent from the
+	# current AS49544 aggregate. Keep it explicit and avoid duplication.
+	echo "66.22.216.0/23"
+	[ -f "$WORK/as49544.v4" ] && grep -vx '66.22.216.0/23' "$WORK/as49544.v4"
 } >"$OUT"
 
 count=$(grep -E '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+/[0-9]+$' "$OUT" | wc -l | tr -d ' ')

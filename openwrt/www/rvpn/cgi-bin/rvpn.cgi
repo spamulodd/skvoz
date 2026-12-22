@@ -1,9 +1,32 @@
 #!/bin/sh
+# Fast-path for live log polling: verify cached secret without sourcing common.sh/uci.
+_qs=${QUERY_STRING:-status}
+if [ "${_qs%%&*}" = "log" ] && [ -r /tmp/rvpn/ui.secret ]; then
+	_want=$(tr -d '\r\n' </tmp/rvpn/ui.secret 2>/dev/null)
+	if [ -n "$_want" ]; then
+		_got=
+		[ -n "${HTTP_COOKIE:-}" ] && _got=$(printf '%s' "$HTTP_COOKIE" | tr ';' '\n' | sed -n 's/^[[:space:]]*skvoz_token=//p' | head -1)
+		[ -z "$_got" ] && _got=$(printf '%s' "$_qs" | tr '&' '\n' | sed -n 's/^token=//p' | head -1)
+		[ -z "$_got" ] && _got=${HTTP_X_SKVOZ_TOKEN:-}
+		case "$_got" in
+		*%*) _got=$(printf '%b' "$(printf '%s' "$_got" | sed 's/+/ /g;s/%\([0-9A-Fa-f][0-9A-Fa-f]\)/\\x\1/g')") ;;
+		esac
+		_got=$(printf '%s' "$_got" | tr -d '\r\n' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
+		if [ "$_got" = "$_want" ]; then
+			_n=$(printf '%s' "$_qs" | tr '&' '\n' | sed -n 's/^lines=//p' | head -1)
+			case "$_n" in ''|*[!0-9]*) _n=120 ;; esac
+			[ "$_n" -lt 20 ] && _n=20
+			[ "$_n" -gt 500 ] && _n=500
+			echo "Content-Type: text/plain; charset=utf-8"
+			echo "Cache-Control: no-store"
+			echo ""
+			tail -n "$_n" /tmp/rvpn/rvpn.log 2>/dev/null
+			exit 0
+		fi
+	fi
+fi
+
 . /usr/lib/rvpn/common.sh
-. /usr/lib/rvpn/health.sh
-. /usr/lib/rvpn/singbox.sh
-. /usr/lib/rvpn/adblock.sh
-. /usr/lib/rvpn/ui-api.sh
 
 qs=${QUERY_STRING:-status}
 cmd=${qs%%&*}
@@ -27,7 +50,7 @@ cgi_read_body() {
 	case "$n" in ''|*[!0-9]*) n=0 ;; esac
 	[ "$n" -gt 0 ] || { echo ""; return 0; }
 	[ "$n" -le 524288 ] || n=524288
-	dd bs=1 count="$n" 2>/dev/null
+	head -c "$n" 2>/dev/null || dd bs=1 count="$n" 2>/dev/null
 }
 
 # Parse application/x-www-form-urlencoded body for key=
@@ -87,26 +110,32 @@ ping_public)
 	;;
 status)
 	require_auth
+	. /usr/lib/rvpn/health.sh
 	json_hdr
 	health_status_json
 	;;
 snapshot)
 	require_auth
+	. /usr/lib/rvpn/health.sh
+	. /usr/lib/rvpn/ui-api.sh
 	json_hdr
 	ui_snapshot_json
 	;;
 health)
 	require_auth
+	. /usr/lib/rvpn/ui-api.sh
 	json_hdr
 	ui_health_detail_json
 	;;
 matrix)
 	require_auth
+	. /usr/lib/rvpn/ui-api.sh
 	json_hdr
 	ui_matrix_json
 	;;
 lookup)
 	require_auth
+	. /usr/lib/rvpn/ui-api.sh
 	json_hdr
 	raw=$(urldecode "$(get_arg domain)")
 	ui_route_lookup "$raw"
@@ -156,6 +185,7 @@ set)
 	;;
 preset)
 	require_auth
+	. /usr/lib/rvpn/ui-api.sh
 	name=$(urldecode "$(get_arg name)")
 	json_hdr
 	if ui_preset_apply "$name"; then
@@ -218,11 +248,16 @@ failsafe)
 	;;
 log)
 	require_auth
+	n=$(get_arg lines)
+	case "$n" in ''|*[!0-9]*) n=120 ;; esac
+	[ "$n" -lt 20 ] && n=20
+	[ "$n" -gt 500 ] && n=500
 	text_hdr
-	tail -n 120 "$RVPN_LOG" 2>/dev/null
+	tail -n "$n" "$RVPN_LOG" 2>/dev/null
 	;;
 load)
 	require_auth
+	. /usr/lib/rvpn/health.sh
 	text_hdr
 	health_load_sample 2>/dev/null || true
 	echo "# ts load_x100 mem_avail_kb mem_total_kb lan_clients wan_rx wan_tx vpn zap"
@@ -230,6 +265,7 @@ load)
 	;;
 load_json)
 	require_auth
+	. /usr/lib/rvpn/ui-api.sh
 	json_hdr
 	ui_load_json
 	;;
@@ -249,11 +285,13 @@ ping)
 	;;
 domains)
 	require_auth
+	. /usr/lib/rvpn/ui-api.sh
 	json_hdr
 	ui_domains_json
 	;;
 domains-text)
 	require_auth
+	. /usr/lib/rvpn/ui-api.sh
 	layer=$(get_arg layer)
 	[ -n "$layer" ] || layer=vpn
 	json_hdr
@@ -261,6 +299,7 @@ domains-text)
 	;;
 domains-set)
 	require_auth
+	. /usr/lib/rvpn/ui-api.sh
 	layer=$(get_arg layer)
 	[ -n "$layer" ] || layer=vpn
 	text=$(urldecode "$(get_arg text)")
@@ -294,6 +333,9 @@ domains-set)
 	;;
 add-domain)
 	require_auth
+	. /usr/lib/rvpn/singbox.sh
+	. /usr/lib/rvpn/adblock.sh
+	. /usr/lib/rvpn/ui-api.sh
 	raw=$(urldecode "$(get_arg domain)")
 	layer=$(get_arg layer)
 	[ -n "$layer" ] || layer=vpn
@@ -302,6 +344,9 @@ add-domain)
 	;;
 del-domain)
 	require_auth
+	. /usr/lib/rvpn/singbox.sh
+	. /usr/lib/rvpn/adblock.sh
+	. /usr/lib/rvpn/ui-api.sh
 	raw=$(urldecode "$(get_arg domain)")
 	layer=$(get_arg layer)
 	[ -n "$layer" ] || layer=vpn
@@ -359,6 +404,8 @@ adblock-update)
 	;;
 adblock-allow)
 	require_auth
+	. /usr/lib/rvpn/adblock.sh
+	. /usr/lib/rvpn/ui-api.sh
 	raw=$(urldecode "$(get_arg domain)")
 	json_hdr
 	ui_route_add allow "$raw" || echo '{"error":"bad_domain"}'
@@ -373,11 +420,13 @@ cidr-sync)
 	;;
 subs)
 	require_auth
+	. /usr/lib/rvpn/ui-api.sh
 	json_hdr
 	ui_subs_json
 	;;
 sub-set)
 	require_auth
+	. /usr/lib/rvpn/ui-api.sh
 	sid=$(urldecode "$(get_arg id)")
 	[ -n "$sid" ] || sid=sub1
 	json_hdr
@@ -433,6 +482,7 @@ sub-refresh)
 	;;
 pool)
 	require_auth
+	. /usr/lib/rvpn/ui-api.sh
 	json_hdr
 	ui_pool_json
 	;;
@@ -530,11 +580,13 @@ zapret-autotune)
 	;;
 setup)
 	require_auth
+	. /usr/lib/rvpn/ui-api.sh
 	json_hdr
 	ui_setup_status_json
 	;;
 setup-done)
 	require_auth
+	. /usr/lib/rvpn/ui-api.sh
 	json_hdr
 	ui_setup_done_set
 	;;
@@ -549,6 +601,7 @@ setup-step)
 	;;
 categories)
 	require_auth
+	. /usr/lib/rvpn/ui-api.sh
 	json_hdr
 	ui_categories_json
 	;;
@@ -576,6 +629,7 @@ selftest)
 	;;
 wifi-qr)
 	require_auth
+	. /usr/lib/rvpn/ui-api.sh
 	json_hdr
 	ui_wifi_qr_json
 	;;
@@ -624,6 +678,7 @@ nfqws-fetch)
 	;;
 vps-get)
 	require_auth
+	. /usr/lib/rvpn/ui-api.sh
 	json_hdr
 	ui_vps_json
 	;;

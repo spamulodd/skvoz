@@ -1,0 +1,26 @@
+# Discord — FakeIP + route to Reality TCP (xudp). HY2 UDP drops voice/video on Rostelecom.
+# Merged into FakeIP via vpn_domains_merged_file(); outbound pin in singbox.sh.
+discord.com
+discord.gg
+discordapp.com
+discord.media
+discordapp.net
+discordstatus.com
+discord.co
+discord-activities.com
+discordactivities.com
+discordcdn.com
+discordpartygames.com
+discordsays.com
+discordsez.com
+discord.gift
+discord.gifts
+discord.new
+discord.store
+discord.design
+discord.dev
+discord.app
+dis.gd
+discord.status
+discordmerch.com
+discord-attachments-uploads-prd.storage.googleapis.com

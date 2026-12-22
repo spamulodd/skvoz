@@ -11,8 +11,10 @@ health_preflight() {
 	if [ "$zap" != "1" ] && [ "$vpn" != "1" ]; then
 		return 0
 	fi
-	if ! wan_ok; then
-		log "ERROR: WAN down — abort start"
+	# At boot PPPoE carrier appears before the IPv4 default route. Wait here
+	# instead of starting sing-box into a no-route retry storm.
+	if ! wan_wait_ready 30; then
+		log "ERROR: WAN/default route down after 30s — abort start"
 		return 1
 	fi
 	return 0
@@ -104,6 +106,15 @@ health_load_sample() {
 			mv "$RVPN_LOAD_LOG.tmp" "$RVPN_LOAD_LOG"
 	fi
 	chmod 600 "$RVPN_LOAD_LOG" 2>/dev/null || true
+	# Cap tmpfs logs (>200 KiB) so long uptime never fills RAM.
+	for _lf in "$RVPN_LOG" "$RVPN_RUN/sing-box.log"; do
+		[ -f "$_lf" ] || continue
+		_sz=$(wc -c <"$_lf" 2>/dev/null | tr -d ' ')
+		case "$_sz" in ''|*[!0-9]*) _sz=0 ;; esac
+		if [ "$_sz" -gt 204800 ]; then
+			tail -n 1000 "$_lf" >"$_lf.tmp.$$" 2>/dev/null && mv -f "$_lf.tmp.$$" "$_lf"
+		fi
+	done
 }
 
 # Install OpenWrt cron lines (load hourly + sub hourly tick + CIDR weekly).
@@ -150,12 +161,10 @@ EOF
 			;;
 		esac
 	fi
-	health_status_json_emit >"$cache.$$" 2>/dev/null || health_status_json_emit >"$cache.$$"
-	printf '%s\n' "$now" >"$cache"
-	cat "$cache.$$" >>"$cache"
-	out=$(cat "$cache.$$")
-	rm -f "$cache.$$"
-	printf '%s\n' "$out"
+	_out=$(health_status_json_emit 2>/dev/null || health_status_json_emit)
+	_tmp=$cache.$$
+	printf '%s\n%s\n' "$now" "$_out" >"$_tmp" 2>/dev/null && mv -f "$_tmp" "$cache" 2>/dev/null || rm -f "$_tmp"
+	printf '%s\n' "$_out"
 }
 
 health_status_json_emit() {

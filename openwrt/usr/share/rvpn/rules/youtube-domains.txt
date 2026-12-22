@@ -1,0 +1,18 @@
+# YouTube site / thumbs / player API — FakeIP → HY2 (WAN Google 443 SYN-drop).
+# googlevideo.com lives in vpn-domains.txt (same outbound).
+youtube.com
+youtu.be
+yt.be
+youtube-nocookie.com
+youtubekids.com
+ytimg.com
+ggpht.com
+yt3.googleusercontent.com
+yt4.googleusercontent.com
+youtubei.googleapis.com
+youtube.googleapis.com
+youtubeembeddedplayer.googleapis.com
+jnn-pa.googleapis.com
+wide-youtube.l.google.com
+youtube-ui.l.google.com
+yt-video-upload.l.google.com

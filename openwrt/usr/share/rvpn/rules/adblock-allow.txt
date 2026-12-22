@@ -2,17 +2,34 @@
 # YouTube player / CDN (OISD or aggressive seeds must not sink these)
 youtube.com
 youtu.be
+yt.be
 youtube-nocookie.com
 youtubekids.com
 googlevideo.com
 ytimg.com
 ggpht.com
 gvt1.com
+gvt2.com
+gvt3.com
 youtubei.googleapis.com
 youtube.googleapis.com
+youtubeembeddedplayer.googleapis.com
 wide-youtube.l.google.com
 youtube-ui.l.google.com
+yt-video-upload.l.google.com
 jnn-pa.googleapis.com
+# Twitch player / HLS / CDN
+twitch.tv
+twitchcdn.net
+ttvnw.net
+jtvnw.net
+ttvstatic.com
+ext-twitch.tv
+live-video.net
+# Rumble site + video CDN
+rumble.com
+rumble.cloud
+rmbl.ws
 # Rockstar Launcher / fraud SDK (must not sink)
 rockstargames.com
 rsg.sc
@@ -28,3 +45,12 @@ funcaptcha.com
 castle.io
 cookielaw.org
 onetrust.com
+# Apple App Store (OISD sinks metrics.mzstatic.com / iadsdk / api-adservices)
+mzstatic.com
+itunes.apple.com
+apps.apple.com
+api-adservices.apple.com
+iadsdk.apple.com
+iad.apple.com
+iadcontent.apple.com
+iadmoo.apple.com

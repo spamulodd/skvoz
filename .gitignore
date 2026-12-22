@@ -7,3 +7,8 @@ openwrt/usr/share/rvpn/zapret-strategies/_raw_bats/
 .openwrt-secrets/
 tools/wifi-qr.docx
 downloads/
+tools/rvpn-fast/out/
+VPS_CONNECT.md
+tmp-*
+
+

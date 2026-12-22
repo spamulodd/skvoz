@@ -306,11 +306,22 @@ sub_filter_tsv() {
 sub_uci_clear_source() {
 	sid=$1
 	src="sub:$sid"
-	for id in $(uci -q show rvpn | sed -n 's/^rvpn\.\([^=]*\)=node$/\1/p'); do
-		s=$(uci -q get "rvpn.$id.source")
-		[ "$s" = "$src" ] || continue
-		uci -q delete "rvpn.$id"
-	done
+	_batch=$RVPN_RUN/sub-clear.$$.batch
+	uci -q show rvpn 2>/dev/null | awk -v src="$src" '
+		/^rvpn\.[^.]+\.source=/ {
+			line = $0
+			sub(/^rvpn\./, "", line)
+			eq = index(line, ".source=")
+			id = substr(line, 1, eq - 1)
+			val = substr(line, eq + 8)
+			gsub(/^'\''|'\''$/, "", val)
+			if (val == src) printf "delete rvpn.%s\n", id
+		}
+	' >"$_batch"
+	if [ -s "$_batch" ]; then
+		uci batch <"$_batch" >/dev/null 2>&1 || true
+	fi
+	rm -f "$_batch"
 }
 
 # Sanitize UCI section id
@@ -327,6 +338,21 @@ sub_uci_import_tsv() {
 	tsv=$2
 	src="sub:$sid"
 	sub_uci_clear_source "$sid"
+	batch=$RVPN_RUN/sub-import.$$.batch
+	: >"$batch"
+	# One uci-batch line. Newlines in a subscription field must not become commands.
+	sub_uci_q() {
+		case "$1" in
+		*"'"*|*"$_RVPN_CR"*|*"$_RVPN_NL"*)
+			printf '%s' "$1" | tr -d '\n\r' | sed "s/'/'\\\\''/g"
+			;;
+		*)
+			printf '%s' "$1"
+			;;
+		esac
+	}
+	# Snapshot existing node section ids once instead of calling uci get per node.
+	_existing_ids=" $(uci -q show rvpn 2>/dev/null | sed -n 's/^rvpn\.\([^=]*\)=node$/\1/p' | tr '\n' ' ') "
 	n=0
 	while IFS="$SUB_FS" read -r tag type server port uuid password sni pbk sid_r flow fp network path host method; do
 		[ -n "$tag" ] || continue
@@ -335,104 +361,159 @@ sub_uci_import_tsv() {
 		shadowsocks) type=ss ;;
 		esac
 		id=$(sub_uci_id "$sid" "$tag")
-		# ensure unique if collision
+		case "$port" in
+		''|*[!0-9]*)
+			log "sub: skip $tag — port is not numeric"
+			continue
+			;;
+		esac
 		c=0
-		while uci -q get "rvpn.$id" >/dev/null 2>&1; do
-			c=$((c + 1))
-			id=$(sub_uci_id "$sid" "${tag}_$c")
+		while :; do
+			case "$_existing_ids" in
+			*" $id "*)
+				c=$((c + 1))
+				id=$(sub_uci_id "$sid" "${tag}_$c")
+				;;
+			*) break ;;
+			esac
 		done
-		uci set "rvpn.$id=node"
-		# Off by default — pool_run / pin picks alive foreign exits.
-		# Enabling all on every cron refresh flooded urltest with Moscow/Yota
-		# (lowest latency) and caused ping spikes under RKN pressure.
-		uci set "rvpn.$id.enabled=0"
-		uci set "rvpn.$id.tag=$tag"
-		uci set "rvpn.$id.type=$type"
-		uci set "rvpn.$id.server=$server"
-		uci set "rvpn.$id.port=$port"
-		uci set "rvpn.$id.source=$src"
-		uci set "rvpn.$id.network=${network:-tcp}"
-		[ -n "$uuid" ] && uci set "rvpn.$id.uuid=$uuid"
-		[ -n "$password" ] && uci set "rvpn.$id.password=$password"
-		[ -n "$sni" ] && uci set "rvpn.$id.sni=$sni"
-		[ -n "$pbk" ] && uci set "rvpn.$id.reality_public_key=$pbk"
-		[ -n "$sid_r" ] && uci set "rvpn.$id.reality_short_id=$sid_r"
-		[ -n "$flow" ] && uci set "rvpn.$id.flow=$flow"
-		[ -n "$fp" ] && uci set "rvpn.$id.fingerprint=$fp"
-		[ -n "$path" ] && uci set "rvpn.$id.path=$path"
-		[ -n "$host" ] && uci set "rvpn.$id.host=$host"
-		[ -n "$method" ] && uci set "rvpn.$id.method=$method"
-		uci set "rvpn.$id.priority=$n"
+		_existing_ids="$_existing_ids$id "
+		{
+			printf 'set rvpn.%s=node\n' "$id"
+			printf 'set rvpn.%s.enabled=0\n' "$id"
+			printf "set rvpn.%s.tag='%s'\n" "$id" "$(sub_uci_q "$tag")"
+			printf "set rvpn.%s.type='%s'\n" "$id" "$(sub_uci_q "$type")"
+			printf "set rvpn.%s.server='%s'\n" "$id" "$(sub_uci_q "$server")"
+			printf 'set rvpn.%s.port=%s\n' "$id" "$port"
+			printf "set rvpn.%s.source='%s'\n" "$id" "$(sub_uci_q "$src")"
+			printf "set rvpn.%s.network='%s'\n" "$id" "$(sub_uci_q "${network:-tcp}")"
+			[ -n "$uuid" ] && printf "set rvpn.%s.uuid='%s'\n" "$id" "$(sub_uci_q "$uuid")"
+			[ -n "$password" ] && printf "set rvpn.%s.password='%s'\n" "$id" "$(sub_uci_q "$password")"
+			[ -n "$sni" ] && printf "set rvpn.%s.sni='%s'\n" "$id" "$(sub_uci_q "$sni")"
+			[ -n "$pbk" ] && printf "set rvpn.%s.reality_public_key='%s'\n" "$id" "$(sub_uci_q "$pbk")"
+			[ -n "$sid_r" ] && printf "set rvpn.%s.reality_short_id='%s'\n" "$id" "$(sub_uci_q "$sid_r")"
+			[ -n "$flow" ] && printf "set rvpn.%s.flow='%s'\n" "$id" "$(sub_uci_q "$flow")"
+			[ -n "$fp" ] && printf "set rvpn.%s.fingerprint='%s'\n" "$id" "$(sub_uci_q "$fp")"
+			[ -n "$path" ] && printf "set rvpn.%s.path='%s'\n" "$id" "$(sub_uci_q "$path")"
+			[ -n "$host" ] && printf "set rvpn.%s.host='%s'\n" "$id" "$(sub_uci_q "$host")"
+			[ -n "$method" ] && printf "set rvpn.%s.method='%s'\n" "$id" "$(sub_uci_q "$method")"
+			printf 'set rvpn.%s.priority=%s\n' "$id" "$n"
+		} >>"$batch"
 		n=$((n + 1))
 	done <"$tsv"
+	if [ "$n" -gt 0 ]; then
+		uci batch <"$batch" || {
+			log "ERROR: sub $sid batch import failed"
+			rm -f "$batch"
+			return 1
+		}
+	fi
+	rm -f "$batch"
 	uci set "rvpn.$sid.last_sync=$(date -u +%Y-%m-%dT%H:%MZ 2>/dev/null || date)"
 	uci set "rvpn.$sid.last_count=$n"
-	uci commit rvpn
+	[ "${RVPN_SUB_DEFER_COMMIT:-0}" = "1" ] || uci commit rvpn
 	log "sub $sid: imported $n nodes"
 	echo "$n"
 }
 
+_sub_role_snapshot() {
+	_want_role=$1
+	_skip_vps=$2
+	uci -q show rvpn 2>/dev/null | awk -v r="$_want_role" -v skip_vps="$_skip_vps" '
+		/^rvpn\.[^.]+=node$/ {
+			id = $0; sub(/^rvpn\./, "", id); sub(/=node$/, "", id)
+			nodes[++cnt] = id; next
+		}
+		/^rvpn\.[^.]+\.(role|server|tag)=/ {
+			line = $0; sub(/^rvpn\./, "", line)
+			dot = index(line, "."); eq = index(line, "=")
+			id = substr(line, 1, dot - 1)
+			opt = substr(line, dot + 1, eq - dot - 1)
+			val = substr(line, eq + 1); gsub(/^'\''|'\''$/, "", val)
+			if (opt == "role") role[id] = val
+			else if (opt == "server") srv[id] = val
+			else if (opt == "tag") tag[id] = val
+		}
+		END {
+			for (i = 1; i <= cnt; i++) {
+				id = nodes[i]
+				if (role[id] != r) continue
+				if (skip_vps == "1" && (id ~ /^vps[_-]/)) continue
+				printf "%s\037%s\n", srv[id], tag[id]
+				exit
+			}
+		}
+	'
+}
+
+_sub_role_restore() {
+	_want_role=$1
+	_want_tag=$2
+	_want_srv=$3
+	_res=$(uci -q show rvpn 2>/dev/null | awk -v wt="$_want_tag" -v ws="$_want_srv" '
+		/^rvpn\.[^.]+=node$/ {
+			id = $0; sub(/^rvpn\./, "", id); sub(/=node$/, "", id)
+			nodes[++cnt] = id; next
+		}
+		/^rvpn\.[^.]+\.(server|tag)=/ {
+			line = $0; sub(/^rvpn\./, "", line)
+			dot = index(line, "."); eq = index(line, "=")
+			id = substr(line, 1, dot - 1)
+			opt = substr(line, dot + 1, eq - dot - 1)
+			val = substr(line, eq + 1); gsub(/^'\''|'\''$/, "", val)
+			if (opt == "server") srv[id] = val
+			else if (opt == "tag") tag[id] = val
+		}
+		END {
+			for (i = 1; i <= cnt; i++) {
+				id = nodes[i]
+				if ((wt != "" && tag[id] == wt) || (ws != "" && srv[id] == ws)) {
+					printf "%s\037%s\037%s\n", id, tag[id], srv[id]
+					exit
+				}
+			}
+		}
+	')
+	if [ -n "$_res" ]; then
+		_rid=${_res%%"$SUB_FS"*}
+		_rest=${_res#*"$SUB_FS"}
+		_rtag=${_rest%%"$SUB_FS"*}
+		_rsrv=${_rest#*"$SUB_FS"}
+		uci set "rvpn.$_rid.role=$_want_role"
+		uci set "rvpn.$_rid.enabled=1"
+		log "sub: restored role=$_want_role on $_rtag ($_rsrv)"
+	else
+		log "WARN: sub: could not restore $_want_role role after import"
+	fi
+	[ "${RVPN_SUB_DEFER_COMMIT:-0}" = "1" ] || uci commit rvpn
+}
+
 # Remember dedicated Patreon exit across wipe/reimport.
 sub_patreon_snapshot() {
-	_ps_server= _ps_tag=
-	for _id in $(uci -q show rvpn | sed -n 's/^rvpn\.\([^=]*\)=node$/\1/p'); do
-		[ "$(uci -q get "rvpn.$_id.role")" = "patreon" ] || continue
-		_ps_server=$(uci -q get "rvpn.$_id.server")
-		_ps_tag=$(uci -q get "rvpn.$_id.tag")
-		break
-	done
+	_snap=$(_sub_role_snapshot patreon 0)
+	_ps_server=${_snap%%"$SUB_FS"*}
+	_ps_tag=${_snap#*"$SUB_FS"}
+	[ "$_snap" = "$_ps_server" ] && _ps_tag=
 	# Fallback: known Patreon tag from AEZA-isolated DE node
 	[ -n "$_ps_tag" ] || _ps_tag=reality-vpn-46
 }
 
 sub_patreon_restore() {
-	restored=0
-	for _id in $(uci -q show rvpn | sed -n 's/^rvpn\.\([^=]*\)=node$/\1/p'); do
-		_tag=$(uci -q get "rvpn.$_id.tag")
-		_srv=$(uci -q get "rvpn.$_id.server")
-		match=0
-		[ -n "$_ps_tag" ] && [ "$_tag" = "$_ps_tag" ] && match=1
-		[ -n "$_ps_server" ] && [ "$_srv" = "$_ps_server" ] && match=1
-		[ "$match" = 1 ] || continue
-		uci set "rvpn.$_id.role=patreon"
-		uci set "rvpn.$_id.enabled=1"
-		restored=1
-		log "sub: restored role=patreon on $_tag ($_srv)"
-		break
-	done
-	[ "$restored" = 1 ] || log "WARN: sub: could not restore patreon role after import"
-	uci commit rvpn
+	_sub_role_restore patreon "$_ps_tag" "$_ps_server"
 }
 
 # Remember dedicated Cursor TCP exit (Reality) across wipe/reimport.
 sub_cursor_snapshot() {
-	_cs_server= _cs_tag=
-	for _id in $(uci -q show rvpn | sed -n 's/^rvpn\.\([^=]*\)=node$/\1/p'); do
-		[ "$(uci -q get "rvpn.$_id.role")" = "cursor" ] || continue
-		_cs_server=$(uci -q get "rvpn.$_id.server")
-		_cs_tag=$(uci -q get "rvpn.$_id.tag")
-		break
-	done
+	_snap=$(_sub_role_snapshot cursor 1)
+	_cs_server=${_snap%%"$SUB_FS"*}
+	_cs_tag=${_snap#*"$SUB_FS"}
+	[ "$_snap" = "$_cs_server" ] && _cs_tag=
+	# vps_* / vps-*) skipped inside _sub_role_snapshot
 	[ -n "$_cs_tag" ] || _cs_tag=reality-vpn-21
 }
 
 sub_cursor_restore() {
-	restored=0
-	for _id in $(uci -q show rvpn | sed -n 's/^rvpn\.\([^=]*\)=node$/\1/p'); do
-		_tag=$(uci -q get "rvpn.$_id.tag")
-		_srv=$(uci -q get "rvpn.$_id.server")
-		match=0
-		[ -n "$_cs_tag" ] && [ "$_tag" = "$_cs_tag" ] && match=1
-		[ -n "$_cs_server" ] && [ "$_srv" = "$_cs_server" ] && match=1
-		[ "$match" = 1 ] || continue
-		uci set "rvpn.$_id.role=cursor"
-		uci set "rvpn.$_id.enabled=1"
-		restored=1
-		log "sub: restored role=cursor on $_tag ($_srv)"
-		break
-	done
-	[ "$restored" = 1 ] || log "WARN: sub: could not restore cursor role after import"
-	uci commit rvpn
+	_sub_role_restore cursor "$_cs_tag" "$_cs_server"
 }
 
 # Full refresh one subscription → UCI (does not restart VPN).
@@ -447,13 +528,20 @@ sub_refresh() {
 	tsv=$(sub_parse "$sid" "$raw") || return 1
 	filtered=$RVPN_SUB_DIR/$sid.filtered.tsv
 	sub_filter_tsv "$sid" "$tsv" "$filtered" || return 1
-	sub_uci_import_tsv "$sid" "$filtered"
-	sub_patreon_restore
-	sub_cursor_restore
+	RVPN_SUB_DEFER_COMMIT=1 sub_uci_import_tsv "$sid" "$filtered" || return 1
+	RVPN_SUB_DEFER_COMMIT=1 sub_patreon_restore
+	RVPN_SUB_DEFER_COMMIT=1 sub_cursor_restore
+	uci commit rvpn
+	# Do not rebuild a multi-node cursor role here. That rotated the live
+	# Discord/Cursor exit on every subscription refresh.
 	# Prefer foreign exits; moscow/yota/notrigger excluded inside pool_skip_tag
 	if [ -f /usr/lib/rvpn/node-pool.sh ]; then
 		. /usr/lib/rvpn/node-pool.sh
 		pool_run >/dev/null 2>&1 || true
+	fi
+	if [ -f /usr/lib/rvpn/singbox.sh ] && sb_alive 2>/dev/null; then
+		. /usr/lib/rvpn/singbox.sh
+		RVPN_SKIP_FAKEIP_FLUSH=1 sb_reload_domains >/dev/null 2>&1 || true
 	fi
 }
 
@@ -469,18 +557,47 @@ sub_refresh_all() {
 	[ "$ok" -gt 0 ]
 }
 
-# Hours since last_sync (UTC-ish). Empty last_sync → due.
+sub_iso_to_epoch() {
+	printf '%s' "$1" | awk '
+		/^[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]Z$/ {
+			y = substr($0, 1, 4) + 0
+			m = substr($0, 6, 2) + 0
+			d = substr($0, 9, 2) + 0
+			H = substr($0, 12, 2) + 0
+			M = substr($0, 15, 2) + 0
+			if (m <= 2) { y -= 1; m += 9 } else { m -= 3 }
+			era = int(y / 400)
+			yoe = y - era * 400
+			doy = int((153 * m + 2) / 5) + d - 1
+			doe = yoe * 365 + int(yoe / 4) - int(yoe / 100) + doy
+			days = era * 146097 + doe - 719468
+			print ((days * 86400) + (H * 3600) + (M * 60))
+			exit
+		}'
+}
+
+# Hours since last_sync (UTC ISO in UCI survives reboot; mtime fallback).
 sub_hours_since_sync() {
 	sid=$1
 	last=$(uci -q get "rvpn.$sid.last_sync")
 	[ -n "$last" ] || { echo 9999; return 0; }
-	# last_sync like 2026-07-18T12:00Z — BusyBox date -d may be missing; use file mtime fallback
+	now=$(date +%s 2>/dev/null) || now=0
+	if [ "$now" -gt 0 ]; then
+		last_ep=$(sub_iso_to_epoch "$last")
+		case "$last_ep" in
+		''|*[!0-9]*) ;;
+		*)
+			if [ "$now" -ge "$last_ep" ]; then
+				echo $(((now - last_ep) / 3600))
+				return 0
+			fi
+			;;
+		esac
+	fi
 	raw=$RVPN_SUB_DIR/$sid.raw
-	if [ -f "$raw" ]; then
-		# age in seconds via ls? prefer awk on epoch if available
-		now=$(date +%s 2>/dev/null) || now=0
+	if [ -f "$raw" ] && [ "$now" -gt 0 ]; then
 		mtime=$(date -r "$raw" +%s 2>/dev/null) || mtime=0
-		if [ "$now" -gt 0 ] && [ "$mtime" -gt 0 ]; then
+		if [ "$mtime" -gt 0 ]; then
 			echo $(((now - mtime) / 3600))
 			return 0
 		fi

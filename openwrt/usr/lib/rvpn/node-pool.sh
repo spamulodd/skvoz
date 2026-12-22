@@ -6,6 +6,29 @@
 
 POOL_DIR=$RVPN_RUN/pool
 
+# One uci show per pool_optimize / probe pass — avoid N× uci get on MT7621.
+pool_uci_snap_refresh() {
+	POOL_UCI_SNAP=$POOL_DIR/uci.snap
+	mkdir -p "$POOL_DIR" 2>/dev/null || true
+	uci -q show rvpn >"$POOL_UCI_SNAP" 2>/dev/null || : >"$POOL_UCI_SNAP"
+}
+
+pool_uci_get() {
+	_id=$1
+	_opt=$2
+	_f=$POOL_UCI_SNAP
+	[ -f "$_f" ] || return 1
+	_v=$(sed -n "s/^rvpn\\.${_id}\\.${_opt}='\\(.*\\)'$/\\1/p" "$_f" 2>/dev/null | head -1)
+	[ -n "$_v" ] && { printf '%s' "$_v"; return 0; }
+	sed -n "s/^rvpn\\.${_id}\\.${_opt}=\\(.*\\)$/\\1/p" "$_f" 2>/dev/null | head -1
+}
+
+pool_uci_batch_commit() {
+	_batch=$1
+	[ -s "$_batch" ] || return 0
+	uci batch <"$_batch" && uci commit rvpn
+}
+
 # URL-encode path segment for Clash API proxy name (BusyBox-safe subset).
 pool_urlencode() {
 	printf '%s' "$1" | awk '
@@ -70,14 +93,18 @@ pool_probe_tag() {
 
 # List UCI node section ids that are candidates (enabled or previously pool-managed).
 pool_list_node_ids() {
-	uci -q show rvpn | sed -n 's/^rvpn\.\([^=]*\)=node$/\1/p'
+	if [ -n "${POOL_UCI_SNAP:-}" ] && [ -f "$POOL_UCI_SNAP" ]; then
+		sed -n 's/^rvpn\.\([^=]*\)=node$/\1/p' "$POOL_UCI_SNAP"
+	else
+		uci -q show rvpn | sed -n 's/^rvpn\.\([^=]*\)=node$/\1/p'
+	fi
 }
 
 # RU / Yota / dead "notrigger" win urltest by RTT but break media (YT/TG) under RKN.
 # xhttp: often lowest RTT, steals urltest from HY2 → YouTube video / TG media stall.
 pool_skip_tag() {
 	case "$1" in
-	*moscow*|*Moscow*|*yota*|*Yota*|*MSK*|*msk*|*notrigger*|*xhttp*|*XHTTP*) return 0 ;;
+	*moscow*|*Moscow*|*yota*|*Yota*|*mts-test*|*MTS-test*|*MSK*|*msk*|*notrigger*|*xhttp*|*XHTTP*) return 0 ;;
 	esac
 	return 1
 }
@@ -90,8 +117,13 @@ pool_is_hy2() {
 	return 1
 }
 
+# Dedicated exits never managed by the general urltest pool.
+pool_is_dedicated_role() {
+	_role=$1
+	[ "$_role" = "patreon" ] || [ "$_role" = "cursor" ] || [ "$_role" = "bybit" ] || [ "$_role" = "spotify" ]
+}
+
 # Probe all currently enabled nodes → $POOL_DIR/delays.tsv (delay tag id)
-# Also probes disabled nodes with source=sub:* so dead ones can recover.
 pool_probe_all() {
 	mkdir -p "$POOL_DIR"
 	out=$POOL_DIR/delays.tsv
@@ -106,27 +138,20 @@ pool_probe_all() {
 	case "$workers" in ''|*[!0-9]*) workers=4 ;; esac
 	[ "$workers" -ge 1 ] || workers=1
 	[ "$workers" -le 6 ] || workers=6
+	pool_uci_snap_refresh
 	n=0
 	batch=0
 	rm -f "$POOL_DIR"/probe.*.tsv 2>/dev/null || true
 	for id in $(pool_list_node_ids); do
-		en=$(uci -q get "rvpn.$id.enabled")
-		src=$(uci -q get "rvpn.$id.source")
-		role=$(uci -q get "rvpn.$id.role")
+		en=$(pool_uci_get "$id" enabled)
+		role=$(pool_uci_get "$id" role)
 		# Dedicated exits — never pool-managed
-		if [ "$role" = "patreon" ] || [ "$role" = "cursor" ]; then
+		if pool_is_dedicated_role "$role"; then
 			continue
 		fi
-		case "$en" in
-		1) ;;
-		*)
-			case "$src" in
-			sub:*) ;;
-			*) continue ;;
-			esac
-			;;
-		esac
-		tag=$(uci -q get "rvpn.$id.tag")
+		# Disabled nodes are omitted from sing-box.json so Clash API always returns 404.
+		[ "$en" = "1" ] || continue
+		tag=$(pool_uci_get "$id" tag)
 		[ -n "$tag" ] || tag="$id"
 		if pool_skip_tag "$tag"; then
 			continue
@@ -153,7 +178,8 @@ pool_probe_all() {
 		rm -f "$f"
 	done
 	log "pool: probed $n nodes, alive=$ok (workers=$workers)"
-	[ -s "$out" ]
+	# Allow 0 enabled nodes so pool_optimize / pool_run can recover via fallback.
+	[ "$n" -eq 0 ] || [ -s "$out" ]
 }
 
 # Enable/disable UCI nodes from delays.tsv using keep/min_alive/fallback.
@@ -162,6 +188,10 @@ pool_optimize() {
 	min=$(pool_min_alive)
 	delays=$POOL_DIR/delays.tsv
 	[ -f "$delays" ] || { pool_probe_all || return 1; }
+	[ -n "${POOL_UCI_SNAP:-}" ] && [ -f "$POOL_UCI_SNAP" ] || pool_uci_snap_refresh
+	batch=$POOL_DIR/optimize.batch
+	: >"$batch"
+	rm -f "$POOL_DIR/changed" 2>/dev/null || true
 
 	alive=$POOL_DIR/alive.tsv
 	dead=$POOL_DIR/dead.tsv
@@ -170,34 +200,62 @@ pool_optimize() {
 
 	alive_n=$(wc -l <"$alive" 2>/dev/null | tr -d ' ')
 	[ -n "$alive_n" ] || alive_n=0
+	alive_ips=$(while IFS="$(printf '\t')" read -r _d _t _id; do
+		[ -n "$_id" ] || continue
+		pool_uci_get "$_id" server
+		printf '\n'
+	done <"$alive" | awk 'NF && !seen[$0]++ { c++ } END { print c+0 }')
+	[ -n "$alive_ips" ] || alive_ips=0
 
-	# Fallback: if fewer than min_alive, re-enable prefer-ranked nodes by priority
-	if [ "$alive_n" -lt "$min" ]; then
-		log "pool: alive=$alive_n < min_alive=$min — fallback enable by priority"
+	if [ "$alive_n" -lt "$min" ] || [ "$alive_ips" -lt "$min" ]; then
+		log "pool: alive=$alive_n distinct_ips=$alive_ips < min_alive=$min — fallback enable by priority/diversity"
 		cand=$POOL_DIR/fallback.ids
 		: >"$cand"
 		for id in $(pool_list_node_ids); do
-			[ "$(uci -q get "rvpn.$id.role")" = "patreon" ] && continue
-			[ "$(uci -q get "rvpn.$id.role")" = "cursor" ] && continue
-			_ft=$(uci -q get "rvpn.$id.tag")
+			pool_is_dedicated_role "$(pool_uci_get "$id" role)" && continue
+			_ft=$(pool_uci_get "$id" tag)
 			pool_skip_tag "$_ft" && continue
-			pri=$(uci -q get "rvpn.$id.priority")
+			_srv=$(pool_uci_get "$id" server)
+			[ -n "$_srv" ] || continue
+			pri=$(pool_uci_get "$id" priority)
 			case "$pri" in ''|*[!0-9]*) pri=99 ;; esac
-			printf '%02d\t%s\n' "$pri" "$id" >>"$cand"
+			if awk -F '\t' -v id="$id" '$3 == id { f=1 } END { exit !f }' "$alive" 2>/dev/null; then
+				tier=0
+			else
+				_tp=$(pool_uci_get "$id" type)
+				_pbk=$(pool_uci_get "$id" reality_public_key)
+				_net=$(pool_uci_get "$id" network)
+				if [ "$_tp" = "vless" ] && [ -n "$_pbk" ] && { [ "$_net" = "tcp" ] || [ -z "$_net" ]; }; then
+					tier=1
+				elif [ "$_tp" = "hysteria2" ] || [ "$_tp" = "hy2" ] || [ "$_tp" = "trojan" ] || [ -n "$_pbk" ]; then
+					tier=2
+				else
+					tier=3
+				fi
+			fi
+			printf '%d\t%02d\t%s\t%s\n' "$tier" "$pri" "$_srv" "$id" >>"$cand"
 		done
-		sort -t "$(printf '\t')" -k1,1n "$cand" | cut -f2 | head -n "$keep" >"$POOL_DIR/fallback.sel"
+		sort -t "$(printf '\t')" -k1,1n -k2,2n "$cand" | \
+			awk -F '\t' '$3 != "" && !seen[$3]++ { print $4 }' | \
+			head -n "$keep" >"$POOL_DIR/fallback.sel"
 		while read -r id; do
 			[ -n "$id" ] || continue
-			uci -q set "rvpn.$id.enabled=1"
+			if [ "$(pool_uci_get "$id" enabled)" != "1" ]; then
+				printf 'set rvpn.%s.enabled=1\n' "$id" >>"$batch"
+			fi
 		done <"$POOL_DIR/fallback.sel"
-		uci commit rvpn
-		log "pool: fallback enabled top $keep by priority — restart VPN to apply"
+		if [ -s "$batch" ]; then
+			pool_uci_batch_commit "$batch" || return 1
+			: >"$POOL_DIR/changed"
+			log "pool: fallback enabled top $keep by priority/diversity — reload required"
+		else
+			log "pool: fallback selection unchanged"
+		fi
 		echo "# fallback by priority (id)"
 		cat "$POOL_DIR/fallback.sel"
 		return 0
 	fi
 
-	# Enable top `keep` alive; always pin HY2 when it probed alive (urltest media path).
 	sel=$POOL_DIR/selected.ids
 	: >"$sel"
 	hy2_id=
@@ -208,7 +266,6 @@ pool_optimize() {
 		printf '%s\n' "$id" >>"$sel"
 		break
 	done <"$alive"
-	# Fill remaining slots by RTT (skip already selected / skipped tags)
 	while IFS="$(printf '\t')" read -r delay tag id; do
 		[ -n "$id" ] || continue
 		grep -qxF "$id" "$sel" 2>/dev/null && continue
@@ -217,40 +274,38 @@ pool_optimize() {
 		[ "${n:-0}" -ge "$keep" ] && break
 		printf '%s\n' "$id" >>"$sel"
 	done <"$alive"
-	# If HY2 alive but keep=1, selection is only HY2 (correct).
 
 	changed=0
-	# Never disable HY2 when it is alive
 	if [ -n "$hy2_id" ]; then
-		cur=$(uci -q get "rvpn.$hy2_id.enabled")
+		cur=$(pool_uci_get "$hy2_id" enabled)
 		if [ "$cur" != "1" ]; then
-			uci -q set "rvpn.$hy2_id.enabled=1"
+			printf 'set rvpn.%s.enabled=1\n' "$hy2_id" >>"$batch"
 			changed=1
 		fi
 	fi
 	while IFS="$(printf '\t')" read -r delay tag id; do
 		[ -n "$id" ] || continue
-		role=$(uci -q get "rvpn.$id.role")
-		[ "$role" = "patreon" ] && continue
-		[ "$role" = "cursor" ] && continue
+		role=$(pool_uci_get "$id" role)
+		pool_is_dedicated_role "$role" && continue
 		pool_is_hy2 "$tag" || pool_is_hy2 "$id" && continue
 		if grep -qxF "$id" "$sel" 2>/dev/null; then
-			cur=$(uci -q get "rvpn.$id.enabled")
+			cur=$(pool_uci_get "$id" enabled)
 			if [ "$cur" != "1" ]; then
-				uci -q set "rvpn.$id.enabled=1"
+				printf 'set rvpn.%s.enabled=1\n' "$id" >>"$batch"
 				changed=1
 			fi
 		else
-			cur=$(uci -q get "rvpn.$id.enabled")
+			cur=$(pool_uci_get "$id" enabled)
 			if [ "$cur" = "1" ]; then
-				uci -q set "rvpn.$id.enabled=0"
+				printf 'set rvpn.%s.enabled=0\n' "$id" >>"$batch"
 				changed=1
 			fi
 		fi
 	done <"$delays"
 
 	if [ "$changed" = 1 ]; then
-		uci commit rvpn
+		pool_uci_batch_commit "$batch" || return 1
+		: >"$POOL_DIR/changed"
 		log "pool: optimized — keep=$keep alive=$alive_n (UCI updated)"
 	else
 		log "pool: optimize noop — keep=$keep alive=$alive_n"
@@ -284,9 +339,13 @@ pool_degraded_tick() {
 	if [ "$delay" -eq 0 ] || [ "$degraded" = "1" ]; then
 		log "pool: degraded tick (delay=${delay}) — probe+optimize"
 		if pool_run; then
-			# shellcheck source=/dev/null
-			. /usr/lib/rvpn/singbox.sh
-			sb_reload_domains >/dev/null 2>&1 || true
+			if [ -f "$POOL_DIR/changed" ]; then
+				# shellcheck source=/dev/null
+				. /usr/lib/rvpn/singbox.sh
+				RVPN_SKIP_FAKEIP_FLUSH=1 sb_reload_domains >/dev/null 2>&1 || true
+			else
+				log "pool: node set unchanged — skip sing-box restart"
+			fi
 		fi
 	fi
 }

@@ -246,14 +246,9 @@ update_copy_safe() {
 		rel_path=${f#"$src_dir"/}
 		# Path traversal / weird names
 		case "$rel_path" in
-		''|/*|*\..*)
-			case "$rel_path" in
-			*..*) continue ;;
-			/*) continue ;;
-			esac
-			;;
+		*..*) continue ;;
+		''|/*) continue ;;
 		esac
-		printf '%s\n' "$rel_path" | tr '/' '\n' | grep -qx '\.\.' && continue
 
 		if [ "$dst_dir/$rel_path" = "/etc/config/rvpn" ]; then
 			continue

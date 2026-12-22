@@ -117,7 +117,18 @@ cidr_sync_build() {
 		echo "# --- Twitter / X (AS13414) ---"
 		cat "$work/as13414.v4"
 		echo "# --- Discord voice / RTC (AS49544 i3D; CF edge stays on domains) ---"
-		cat "$work/as49544.v4"
+		echo "66.22.216.0/23"
+		grep -vx '66.22.216.0/23' "$work/as49544.v4"
+		# Weekly rebuild must not drop pinned Zoom ranges.
+		if [ -f "$RVPN_CIDR" ]; then
+			awk '
+				/^# --- Zoom/ { p=1 }
+				/^# --- / && !/^# --- Zoom/ { if (p) exit }
+				p { print }
+			' "$RVPN_CIDR"
+		fi
+		echo "# --- Apple App Store (Fastly edge blocked on DIRECT; keeps App Store off FakeIP) ---"
+		echo "151.101.195.6/32"
 	} >"$dest"
 	rm -rf "$work"
 	return 0

@@ -1,0 +1,10 @@
+# Twitch site, API, chat, static assets, playlists and HLS media.
+# Pinned to Reality (role=cursor): HY2 reaches site/API but times out on
+# *.playlist.ttvnw.net / *.hls.ttvnw.net (urltest-by-gstatic wrongly prefers HY2).
+twitch.tv
+twitchcdn.net
+ttvnw.net
+jtvnw.net
+ttvstatic.com
+ext-twitch.tv
+live-video.net

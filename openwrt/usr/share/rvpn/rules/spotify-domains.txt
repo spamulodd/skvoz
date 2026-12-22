@@ -1,0 +1,10 @@
+# Spotify family needs a Hong Kong exit. DNS stays FakeIP via vpn-domains.txt.
+# This list is matched before vpn_dom and goes to role=spotify (not urltest).
+spotify.com
+spoti.fi
+scdn.co
+spotifycdn.com
+spotifycdn.net
+pscdn.co
+audio-ak-spotify-com.akamaized.net
+heads-ak-spotify-com.akamaized.net

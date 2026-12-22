@@ -5,7 +5,22 @@ steamstatic.com
 steamcontent.com
 steamusercontent.com
 steam-chat.com
+# Photon PUN (Phasmophobia): HTTPS/NS stay real DNS. Game UDP is nft 5055-5058 → Reality.
+exitgames.com
+photonengine.com
+photonengine.io
 epicgames.com
+# EOS API is epicgames.dev — not covered by the .com suffix. BET/Unreal lobbies
+# authenticate here; FakeIP would break session/P2P signaling.
+epicgames.dev
+epicgames.net
+# Google STUN (stun.l.google.com:3478/19302). Under google.com FakeIP the Binding
+# Request is tproxied and never comes back — host and join both fail.
+stun.l.google.com
+stun1.l.google.com
+stun2.l.google.com
+stun3.l.google.com
+stun4.l.google.com
 easyanticheat.net
 riotgames.com
 riotcdn.net
@@ -15,8 +30,30 @@ blizzard.com
 battle.net
 ea.com
 origin.com
+# Ubisoft Connect stays DIRECT so login and Arkose share the home IP.
 ubisoft.com
 ubi.com
+ubisoftconnect.com
+uplay.com
+ubiservices.com
+ubisoft.net
+ubisoft.org
+ubi.li
+ubisoft-game.com
+ubisoft-uplay-games.com
+ubisoftplus.com
+ubisoft-network.com
+ubisoft-solutions.com
+ubisoft-game-stats.com
+ubisoft-registry-sync.net
+ubiconnect.com
+ubionline.com
+ubistatic2.com
+ubistatic3.com
+ubistatic-a.akamaihd.net
+ubisoft-avatars.akamaized.net
+uplay-shop.akamaized.net
+# Supercell (CoC, CR, BS, Hay Day, …) → vpn-domains.txt (VPN FakeIP)
 xbox.com
 xboxlive.com
 playstation.com
@@ -33,9 +70,7 @@ rockstargames.com
 rsg.sc
 media-rockstargames-com.akamaized.net
 gamedownloads-rockstargames-com.akamaized.net
-# CurseForge site + CF Turnstile — DIRECT, no FakeIP, no nfqws (see list-exclude).
-# Modpack jars: forgecdn.net → vpn-domains.
-curseforge.com
+# CurseForge site → vpn-domains (FakeIP). Overwolf launcher + CF Turnstile stay DIRECT.
 overwolf.com
 challenges.cloudflare.com
 # Login captcha / device fingerprint (DIRECT; not FakeIP)
@@ -58,8 +93,36 @@ alt5-mtalk.google.com
 alt6-mtalk.google.com
 alt7-mtalk.google.com
 alt8-mtalk.google.com
-# TikTok CDN edge that must stay DIRECT for playback/upload.
-v77.tiktokcdn.com
+# Google Drive / Gmail — DIRECT (multi-GB uploads via VPN HY2 crawl at ~1 MB/s)
+drive.google.com
+docs.google.com
+sheets.google.com
+slides.google.com
+googleusercontent.com
+# YouTube-specific exceptions are matched first by youtube-domains.txt.
+storage.googleapis.com
+gstatic.com
+accounts.google.com
+mail.google.com
+# Google Play Store APK/OBB delivery — FakeIP under google.com/googleapis.com
+# hangs mid-download (same class of bug as App Store / MS Store via VPN).
+# games_dom is matched before vpn_dom → real DNS + DIRECT; gvt* also dpi/nfqws.
+play.google.com
+play.googleapis.com
+play-fe.googleapis.com
+# Spotify family address search (Google Places). googleapis.com is VPN;
+# the datacenter exit returns no suggestions. games_dom is matched first.
+maps.googleapis.com
+places.googleapis.com
+android.clients.google.com
+android.googleapis.com
+android.com
+dl.google.com
+dl-ssl.google.com
+gvt1.com
+gvt2.com
+gvt3.com
+# TikTok CDN: do NOT pin edges DIRECT — splits FakeIP API vs real CDN and stalls playback.
 gog.com
 bethesda.net
 activision.com
@@ -79,3 +142,15 @@ proton.me
 protonmail.com
 protonmail.ch
 pm.me
+# Microsoft — Store / Windows Download / M365 login block VPN exits (715-123130)
+# copilot.microsoft.com stays on VPN (explicit route in singbox.sh before this list)
+microsoft.com
+microsoftonline.com
+live.com
+windows.com
+windows.net
+office.com
+office365.com
+msftconnecttest.com
+aka.ms
+msedge.net

@@ -18,9 +18,9 @@ zapret_test_targets() {
 	cat <<'EOF'
 www.youtube.com|/generate_204
 discord.com|/
-rr3---sn-something.googlevideo.com|/
-www.google.com|/generate_204
-rutracker.org|/
+youtubei.googleapis.com|/
+yt3.googleusercontent.com|/
+nnmclub.to|/
 EOF
 }
 
@@ -28,10 +28,11 @@ EOF
 zapret_test_targets_stable() {
 	cat <<'EOF'
 www.youtube.com|/generate_204
-discord.com|/
-www.google.com|/generate_204
-rutracker.org|/
-archiveofourown.org|/
+youtubei.googleapis.com|/
+yt3.googleusercontent.com|/
+i.ytimg.com|/
+googlevideo.com|/
+nnmclub.to|/
 EOF
 }
 
@@ -74,8 +75,8 @@ zapret_probe_one() {
 	# busybox awk may lack float — use ms via sed
 	ms=$(echo "$sec" | awk '{printf "%d", $1*1000}')
 	case "$http" in
-	200|204|301|302|303|307|308|401|403)
-		# 403 sometimes still means TLS+HTTP got through DPI
+	200|204|301|302|303|307|308|400|401|403|404|405)
+		# 4xx still proves TLS+HTTP reached the expected endpoint.
 		echo "$ms ok"
 		return 0
 		;;

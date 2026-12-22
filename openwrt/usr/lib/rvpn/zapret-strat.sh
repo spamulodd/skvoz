@@ -12,8 +12,8 @@ ZAP_STRAT_ACTIVE=$RVPN_RUN/zapret.strategy
 ZAP_STRAT_ARGS=$RVPN_RUN/zapret.args
 
 zapret_strat_default() {
-	# Rostelecom PPPoE: ALT9 fastest YT+DPI; fake_tls_auto often misses hostlist YT.
-	echo general_alt9
+	# Rostelecom PPPoE: ALT11 (fake+multisplit) beats ALT9 hostfakesplit on YT.
+	echo general_alt11
 }
 
 zapret_strat_id() {
@@ -55,28 +55,51 @@ zapret_hostlist_build() {
 	list_domains "$RVPN_DPI_USER" >>"$tmp" 2>/dev/null || true
 	fl=$ZAP_STRAT_DIR/lists/list-general.txt
 	[ -f "$fl" ] && list_domains "$fl" >>"$tmp"
-	# exclude (exact OR subdomain of an excluded apex — e.g. cloudflare.com → challenges.cloudflare.com)
+	# Do not merge list-google here. YouTube/googlevideo must hit the
+	# dedicated --new Google profile (google.com CHLO), not max_ru.
+	# Single pass: drop list-exclude + list-google (exact or parent apex) and dedup.
 	ex=$ZAP_STRAT_DIR/lists/list-exclude.txt
-	if [ -f "$ex" ] && [ -s "$tmp" ]; then
-		list_domains "$ex" 2>/dev/null | awk 'NF{print tolower($0)}' >"$tmp.ex"
-		awk 'NF{print tolower($0)}' "$tmp" | awk '
-			NR==FNR { ex[$0]=1; next }
-			{
-				d=$0
-				if (ex[d]) next
-				n=split(d, a, ".")
-				suf=a[n]; skip=0
-				for (i=n-1; i>=1; i--) {
-					suf=a[i] "." suf
-					if (ex[suf]) { skip=1; break }
+	fg=$ZAP_STRAT_DIR/lists/list-google.txt
+	[ -f "$ex" ] || ex=""
+	[ -f "$fg" ] || fg=""
+	if [ -s "$tmp" ]; then
+		awk -v exfile="$ex" -v fgfile="$fg" '
+			function load_excl(f, arr,   line) {
+				if (f == "") return
+				while ((getline line < f) > 0) {
+					sub(/#.*/, "", line)
+					gsub(/[[:space:]]/, "", line)
+					line = tolower(line)
+					if (line != "") arr[line] = 1
 				}
-				if (!skip) print d
+				close(f)
 			}
-		' "$tmp.ex" - >"$tmp.f" || cp "$tmp" "$tmp.f"
-		mv "$tmp.f" "$tmp"
-		rm -f "$tmp.ex"
+			function has_suffix(d, arr,   n, a, suf, i) {
+				if (d in arr) return 1
+				n = split(d, a, ".")
+				if (n < 2) return 0
+				suf = a[n]
+				if (suf in arr) return 1
+				for (i = n - 1; i >= 1; i--) {
+					suf = a[i] "." suf
+					if (suf in arr) return 1
+				}
+				return 0
+			}
+			BEGIN {
+				load_excl(exfile, excl)
+				load_excl(fgfile, excl)
+			}
+			{
+				d = tolower($0)
+				if (d == "" || seen[d]++) next
+				if (has_suffix(d, excl)) next
+				print d
+			}
+		' "$tmp" >"$out"
+	else
+		: >"$out"
 	fi
-	awk 'NF && !seen[$0]++' "$tmp" >"$out"
 	rm -f "$tmp"
 	chmod 644 "$out" 2>/dev/null || true
 	# keep a copy for UI/debug under private run dir
@@ -143,6 +166,103 @@ zapret_strat_resolve_args() {
 	if ! grep -q '^--hostlist=' "$ZAP_STRAT_ARGS" 2>/dev/null; then
 		printf '%s\n' "--hostlist=$hl" >>"$ZAP_STRAT_ARGS"
 	fi
+	# Google/YT --new profile: google.com CHLO + fakedsplit (autotune winner on RT PPPoE).
+	ghl=$RVPN_NFQ_RUN/list-google.merged
+	mkdir -p "$RVPN_NFQ_RUN" 2>/dev/null || true
+	: >"$ghl"
+	[ -f "$ZAP_STRAT_DIR/lists/list-google.txt" ] && list_domains "$ZAP_STRAT_DIR/lists/list-google.txt" >>"$ghl"
+	[ -f "$RVPN_RULES/youtube-domains.txt" ] && list_domains "$RVPN_RULES/youtube-domains.txt" >>"$ghl"
+	awk 'NF && !seen[$0]++' "$ghl" >"$ghl.u" && mv "$ghl.u" "$ghl"
+	gfake=$fake_dir/tls_clienthello_www_google_com.bin
+	if [ -s "$ghl" ] && [ -f "$gfake" ]; then
+		{
+			printf '%s\n' "--new"
+			printf '%s\n' "--filter-tcp=443"
+			printf '%s\n' "--hostlist=$ghl"
+			printf '%s\n' "--ip-id=zero"
+			printf '%s\n' "--dpi-desync=fake,fakedsplit"
+			printf '%s\n' "--dpi-desync-repeats=6"
+			printf '%s\n' "--dpi-desync-fooling=ts"
+			printf '%s\n' "--dpi-desync-fakedsplit-pattern=0x00"
+			printf '%s\n' "--dpi-desync-fake-tls=$gfake"
+		} >>"$ZAP_STRAT_ARGS"
+		log "zapret_google_profile attached ($id)"
+	fi
+	echo "$id" >"$ZAP_STRAT_ACTIVE"
+	return 0
+}
+
+# Resolve Flowseal 2.0.0 args for nfqws2 (LuaJIT + multi-strategy profiles).
+zapret_strat_resolve_v2_args() {
+	id=$1
+	hl=$2
+	[ -n "$hl" ] || hl=$(zapret_hostlist_build)
+	z2dir=/opt/rvpn/zapret2
+	[ -f "$z2dir/lua/blobs.lua" ] && [ -f "$z2dir/lua/zapret-lib.lua" ] && \
+		[ -f "$z2dir/lua/zapret-antidpi.lua" ] || return 1
+
+	mkdir -p "$RVPN_NFQ_RUN" 2>/dev/null || true
+	ghl=$RVPN_NFQ_RUN/list-google.merged
+	: >"$ghl"
+	[ -f "$ZAP_STRAT_DIR/lists/list-google.txt" ] && list_domains "$ZAP_STRAT_DIR/lists/list-google.txt" >>"$ghl"
+	[ -f "$RVPN_RULES/youtube-domains.txt" ] && list_domains "$RVPN_RULES/youtube-domains.txt" >>"$ghl"
+	awk 'NF && !seen[$0]++' "$ghl" >"$ghl.u" && mv "$ghl.u" "$ghl"
+	chmod 644 "$ghl" 2>/dev/null || true
+
+	: >"$ZAP_STRAT_ARGS"
+	printf '%s\n' \
+		"--chdir=$z2dir" \
+		"--blob=zero4:0x00000000" \
+		"--lua-init=@$z2dir/lua/blobs.lua" \
+		"--lua-init=@$z2dir/lua/zapret-lib.lua" \
+		"--lua-init=@$z2dir/lua/zapret-antidpi.lua" \
+		>>"$ZAP_STRAT_ARGS"
+
+	case "$id" in
+	general_fake_tls_auto_alt4)
+		printf '%s\n' \
+			"--name=Youtube" \
+			"--filter-tcp=443" \
+			"--hostlist=$ghl" \
+			"--payload=tls_client_hello" \
+			"--lua-desync=fake:blob=zero4:tcp_seq=-10000:tcp_ack=-66000:ip_id=zero:repeats=6" \
+			"--lua-desync=fake:blob=fake_default_tls:tls_mod=rnd,dupsid,sni=www.google.com:tcp_seq=-10000:tcp_ack=-66000:ip_id=zero:repeats=5" \
+			"--lua-desync=multisplit:pos=sld,sld+3,endhost-1:seqovl=600:seqovl_pattern=tls_google3:ip_id=zero" \
+			"--new" \
+			"--name=DomainTLS" \
+			"--filter-tcp=80,443" \
+			"--hostlist=$hl" \
+			"--payload=tls_client_hello" \
+			"--lua-desync=fake:blob=zero4:tcp_seq=-10000:tcp_ack=-66000:repeats=11" \
+			"--lua-desync=fake:blob=fake_default_tls:tls_mod=rnd,dupsid,sni=www.google.com:tcp_seq=-10000:tcp_ack=-66000:repeats=11" \
+			"--lua-desync=multidisorder:pos=1,midsld" \
+			"--payload=http_req" \
+			"--lua-desync=fake:blob=tls_sferum:tcp_seq=-10000:tcp_ack=-66000:repeats=11" \
+			"--lua-desync=multidisorder:pos=1,midsld" \
+			>>"$ZAP_STRAT_ARGS"
+		;;
+	*)
+		# Flowseal 2.0.0 ALT14 winner on Rostelecom PPPoE
+		printf '%s\n' \
+			"--name=Youtube" \
+			"--filter-tcp=443" \
+			"--hostlist=$ghl" \
+			"--payload=tls_client_hello" \
+			"--lua-desync=fake:blob=zero4:tcp_seq=-10000:tcp_ack=-66000:ip_id=zero:repeats=11" \
+			"--lua-desync=fake:blob=fake_default_tls:tls_mod=rnd,dupsid,sni=www.google.com:tcp_seq=-10000:tcp_ack=-66000:ip_id=zero:repeats=7" \
+			"--lua-desync=multidisorder:pos=1,sld+2,midsld+2,endhost-3:ip_id=zero" \
+			"--new" \
+			"--name=DomainTLS" \
+			"--filter-tcp=80,443" \
+			"--hostlist=$hl" \
+			"--payload=tls_client_hello,http_req" \
+			"--lua-desync=fake:blob=stun2:tcp_seq=-10000:tcp_ack=-66000:repeats=3" \
+			"--lua-desync=fake:blob=tls_sochi_park:tcp_seq=-10000:tcp_ack=-66000:repeats=6" \
+			"--lua-desync=multidisorder:pos=1,midsld" \
+			>>"$ZAP_STRAT_ARGS"
+		;;
+	esac
+	log "zapret2 profile attached ($id -> ALT14/Flowseal2)"
 	echo "$id" >"$ZAP_STRAT_ACTIVE"
 	return 0
 }

@@ -120,10 +120,34 @@ ui_route_lookup() {
 
 	route=direct
 	route_detail="остальное → WAN"
-	if ui_domain_in_list_suffix "$d" "$RVPN_RULES/games-domains.txt" || \
+	if ui_domain_in_list_suffix "$d" "$RVPN_RULES/patreon-domains.txt"; then
+		route=vpn
+		route_detail="Patreon → role=patreon (198.19.0/24)"
+	elif ui_domain_in_list_suffix "$d" "$RVPN_RULES/bybit-domains.txt"; then
+		route=direct
+		route_detail="Bybit → DIRECT WAN"
+	elif ui_domain_in_list_suffix "$d" "$RVPN_RULES/claude-domains.txt"; then
+		route=vpn
+		route_detail="FakeIP → Claude (vps-fi-hy2)"
+	elif ui_domain_in_list_suffix "$d" "$RVPN_RULES/cursor-domains.txt"; then
+		route=vpn
+		route_detail="FakeIP → Cursor (sticky Reality)"
+	elif ui_domain_in_list_suffix "$d" "$RVPN_RULES/twitch-domains.txt"; then
+		route=vpn
+		route_detail="FakeIP → Twitch (sticky Reality)"
+	elif ui_domain_in_list_suffix "$d" "$RVPN_RULES/discord-domains.txt"; then
+		route=vpn
+		route_detail="FakeIP → Discord (sticky Reality)"
+	elif ui_domain_in_list_suffix "$d" "$RVPN_RULES/youtube-domains.txt"; then
+		route=vpn
+		route_detail="FakeIP → YouTube (urltest)"
+	elif ui_domain_in_list_suffix "$d" "$RVPN_RULES/games-domains.txt" || \
 		ui_domain_in_list_suffix "$d" "$RVPN_GAMES_USER"; then
 		route=games
 		route_detail="DIRECT (games) + real DNS"
+	elif ui_domain_in_list_suffix "$d" "$RVPN_RULES/spotify-domains.txt"; then
+		route=vpn
+		route_detail="FakeIP → Spotify (role=spotify HK)"
 	elif ui_domain_in_list_suffix "$d" "$RVPN_RULES/vpn-domains.txt" || \
 		ui_domain_in_list_suffix "$d" "$RVPN_USER_DOMAINS"; then
 		route=vpn
@@ -236,6 +260,8 @@ ui_failsafe_run() {
 	. /usr/lib/rvpn/zapret.sh
 	# shellcheck source=/dev/null
 	. /usr/lib/rvpn/watchdog.sh
+	# shellcheck source=/dev/null
+	[ -f /usr/lib/rvpn/fast.sh ] && . /usr/lib/rvpn/fast.sh
 
 	log "FAILSAFE mode=$mode"
 	rvpn_ui_cache_flush
@@ -246,6 +272,8 @@ ui_failsafe_run() {
 	nft_flush_doh 2>/dev/null || true
 	ip rule del fwmark 0x1 lookup 100 2>/dev/null || true
 	ip route flush table 100 2>/dev/null || true
+	command -v bulk_wg_flush >/dev/null 2>&1 && bulk_wg_flush 2>/dev/null || true
+	command -v fast_stop >/dev/null 2>&1 && fast_stop 2>/dev/null || true
 	zapret_stop 2>/dev/null || true
 	sb_kill_ours 2>/dev/null || true
 	rm -f "$RVPN_RUN/sing-box.pid" "$RVPN_RUN/nfqws.pid" 2>/dev/null || true
@@ -521,15 +549,27 @@ ui_pool_json() {
 	sep=
 	delays=$RVPN_RUN/pool/delays.tsv
 	uitmp=$RVPN_RUN/pool/ui.$$.tsv
+	snap=$RVPN_RUN/pool/ui-uci.$$.snap
+	uci -q show rvpn >"$snap" 2>/dev/null || : >"$snap"
 	# Prefer last probe file; else list enabled UCI tags
 	if [ -f "$delays" ] && [ -s "$delays" ]; then
-		sort -t'	' -k1,1n "$delays" 2>/dev/null | while IFS='	' read -r delay tag id; do
-			[ -n "$tag" ] || continue
-			en=$(uci -q get "rvpn.$id.enabled")
-			case "$en" in 1) en=1 ;; *) en=0 ;; esac
-			case "$delay" in ''|*[!0-9]*) delay=0 ;; esac
-			printf '%s\t%s\t%s\t%s\n' "$delay" "$tag" "$id" "$en"
-		done >"$uitmp"
+		awk -F '\t' '
+			NR==FNR {
+				if ($0 ~ /^rvpn\.[^.]+\.enabled=/) {
+					line = $0; sub(/^rvpn\./, "", line)
+					eq = index(line, ".enabled=")
+					id = substr(line, 1, eq - 1)
+					val = substr(line, eq + 9); gsub(/^'\''|'\''$/, "", val)
+					en[id] = val
+				}
+				next
+			}
+			$2 != "" {
+				d = ($1 ~ /^[0-9]+$/) ? $1 : 0
+				e = (en[$3] == "1") ? 1 : 0
+				printf "%s\t%s\t%s\t%s\n", d, $2, $3, e
+			}
+		' "$snap" "$delays" | sort -t'	' -k1,1n >"$uitmp"
 		while IFS='	' read -r delay tag id en; do
 			[ -n "$tag" ] || continue
 			printf '%s{"tag":"%s","id":"%s","delay_ms":%s,"enabled":%s}' \
@@ -538,16 +578,36 @@ ui_pool_json() {
 		done <"$uitmp"
 		rm -f "$uitmp"
 	else
-		for id in $(uci -q show rvpn 2>/dev/null | sed -n 's/^rvpn\.\([^=]*\)=node$/\1/p'); do
-			en=$(uci -q get "rvpn.$id.enabled")
-			[ "$en" = "1" ] || continue
-			tag=$(uci -q get "rvpn.$id.tag")
-			[ -n "$tag" ] || tag=$id
+		awk '
+			/^rvpn\.[^.]+=node$/ {
+				id = $0; sub(/^rvpn\./, "", id); sub(/=node$/, "", id)
+				nodes[++cnt] = id; next
+			}
+			/^rvpn\.[^.]+\.(enabled|tag)=/ {
+				line = $0; sub(/^rvpn\./, "", line)
+				dot = index(line, "."); eq = index(line, "=")
+				id = substr(line, 1, dot - 1)
+				opt = substr(line, dot + 1, eq - dot - 1)
+				val = substr(line, eq + 1); gsub(/^'\''|'\''$/, "", val)
+				if (opt == "enabled") en[id] = val
+				else if (opt == "tag") tag[id] = val
+			}
+			END {
+				for (i = 1; i <= cnt; i++) {
+					id = nodes[i]
+					if (en[id] == "1") printf "%s\t%s\n", id, (tag[id] != "" ? tag[id] : id)
+				}
+			}
+		' "$snap" >"$uitmp"
+		while IFS='	' read -r id tag; do
+			[ -n "$id" ] || continue
 			printf '%s{"tag":"%s","id":"%s","delay_ms":0,"enabled":1}' \
 				"$sep" "$(json_escape "$tag")" "$(json_escape "$id")"
 			sep=,
-		done
+		done <"$uitmp"
+		rm -f "$uitmp"
 	fi
+	rm -f "$snap"
 	echo ']}'
 	echo
 }
@@ -611,8 +671,7 @@ EOF
 	[ -n "$load" ] || load='{"ok":1,"samples":[]}'
 	out=$(printf '{"ok":1,"status":%s,"health":%s,"matrix":%s,"domains":%s,"subs":%s,"pool":%s,"load":%s}\n' \
 		"$st" "$he" "$mx" "$dom" "$subs" "$pool" "$load")
-	printf '%s\n' "$now" >"$cache"
-	printf '%s\n' "$out" >>"$cache"
+	printf '%s\n%s\n' "$now" "$out" >"$cache.$$" 2>/dev/null && mv -f "$cache.$$" "$cache" 2>/dev/null || rm -f "$cache.$$"
 	printf '%s\n' "$out"
 }
 

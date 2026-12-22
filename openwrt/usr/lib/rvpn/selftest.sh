@@ -4,6 +4,8 @@ RVPN_SELFTEST_SOURCED=1
 
 . /usr/lib/rvpn/common.sh
 . /usr/lib/rvpn/dns.sh
+# shellcheck source=/dev/null
+[ -f /usr/lib/rvpn/bulk-wg.sh ] && . /usr/lib/rvpn/bulk-wg.sh
 
 selftest_run() {
 	mkdir -p "$RVPN_RUN"
@@ -132,6 +134,19 @@ selftest_run() {
 		add_check "nft_zapret" 1 "nft zapret not required"
 	fi
 
+	# 7b. kernel WireGuard bulk path (YouTube/Telegram). Off is OK — FakeIP/urltest.
+	if command -v bulk_wg_enabled >/dev/null 2>&1 && bulk_wg_enabled; then
+		age=$(bulk_wg_handshake_age 2>/dev/null || echo 99999)
+		if [ -f /tmp/rvpn/bulk_wg.active ] && nft list table inet rvpn_bulk >/dev/null 2>&1 && \
+			command -v bulk_wg_handshake_ok >/dev/null 2>&1 && bulk_wg_handshake_ok; then
+			add_check "bulk_wg" 1 "kernel WG active handshake ${age}s mark=0x20 table=120"
+		else
+			add_check "bulk_wg" 0 "bulk enabled but down — FakeIP/urltest fallback (hs=${age}s)"
+		fi
+	else
+		add_check "bulk_wg" 1 "bulk off (HY2/FakeIP fallback)"
+	fi
+
 	# 8. zapret strategy
 	strat=$(uci_get zapret_strategy)
 	if [ "$zap" != "1" ] || [ -n "$strat" ]; then
@@ -175,22 +190,31 @@ selftest_run() {
 		add_check "corrupt_nodes" 1 "No corrupt Reality nodes"
 	fi
 
-	# 11. HTTPS probes (real IP via 1.1.1.1 — bypass FakeIP DNS)
+	# 11. HTTPS probes: DIRECT+zapret targets use real IP; VPN targets use
+	# the local mixed inbound so domain routing and the selected outbound run.
 	selftest_probe() {
-		host=$1
-		path=$2
-		ip=
-		if command -v nslookup >/dev/null 2>&1; then
-			ip=$(nslookup "$host" 1.1.1.1 2>/dev/null | awk '/^Address: /{a=$2} END{print a}' | grep -E '^[0-9]+\.')
+		mode=$1
+		host=$2
+		path=$3
+		if [ "$mode" = "proxy" ]; then
+			code=$(curl -sS -o /dev/null -w '%{http_code} %{time_total}' \
+				--connect-timeout 4 --max-time 10 \
+				--proxy "http://${RVPN_MIXED_PROXY}" \
+				"https://${host}${path}" 2>/dev/null) || code="000 9"
+		else
+			ip=
+			if command -v nslookup >/dev/null 2>&1; then
+				ip=$(nslookup "$host" 1.1.1.1 2>/dev/null | awk '/^Address: /{a=$2} END{print a}' | grep -E '^[0-9]+\.')
+			fi
+			[ -n "$ip" ] || {
+				echo "0 fail"
+				return 1
+			}
+			code=$(curl -sS -o /dev/null -w '%{http_code} %{time_total}' \
+				--connect-timeout 4 --max-time 10 \
+				--resolve "${host}:443:${ip}" \
+				"https://${host}${path}" 2>/dev/null) || code="000 9"
 		fi
-		[ -n "$ip" ] || {
-			echo "0 fail"
-			return 1
-		}
-		code=$(curl -sS -o /dev/null -w '%{http_code} %{time_total}' \
-			--connect-timeout 4 --max-time 10 \
-			--resolve "${host}:443:${ip}" \
-			"https://${host}${path}" 2>/dev/null) || code="000 9"
 		http=${code%% *}
 		sec=${code##* }
 		ms=$(echo "$sec" | awk '{printf "%d", $1*1000}')
@@ -199,10 +223,16 @@ selftest_run() {
 		*) echo "${ms:-0} fail"; return 1 ;;
 		esac
 	}
-	for probe in "www.google.com|/generate_204" "discord.com|/" "rutracker.org|/"; do
-		host=${probe%%|*}
-		path=${probe##*|}
-		res=$(selftest_probe "$host" "$path")
+	for probe in \
+		"proxy|www.youtube.com|/generate_204" \
+		"proxy|discord.com|/" \
+		"proxy|www.twitch.tv|/" \
+		"proxy|telegram.org|/"; do
+		mode=${probe%%|*}
+		rest=${probe#*|}
+		host=${rest%%|*}
+		path=${rest#*|}
+		res=$(selftest_probe "$mode" "$host" "$path")
 		st=${res##* }
 		ms=${res%% *}
 		if [ "$st" = "ok" ]; then

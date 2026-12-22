@@ -13,6 +13,8 @@ USE_PROCD=0
 . /usr/lib/rvpn/health.sh
 . /usr/lib/rvpn/watchdog.sh
 . /usr/lib/rvpn/adblock.sh
+# shellcheck source=/dev/null
+[ -f /usr/lib/rvpn/fast.sh ] && . /usr/lib/rvpn/fast.sh
 
 # Fail-open cleanup shared by stop / hold / DNS failure
 rvpn_runtime_failopen() {
@@ -23,6 +25,8 @@ rvpn_runtime_failopen() {
 	nft_flush_doh
 	ip rule del fwmark 0x1 lookup 100 2>/dev/null || true
 	ip route flush table 100 2>/dev/null || true
+	command -v bulk_wg_flush >/dev/null 2>&1 && bulk_wg_flush
+	command -v fast_stop >/dev/null 2>&1 && fast_stop
 	zapret_stop
 	sb_kill_ours
 	rm -f "$RVPN_RUN/sing-box.pid" "$RVPN_RUN/nfqws.pid" 2>/dev/null || true
@@ -53,6 +57,8 @@ start_service() {
 		log "failsafe hold cleared"
 	fi
 
+	[ -f /etc/sysctl.d/99-rvpn-perf.conf ] && sysctl -p /etc/sysctl.d/99-rvpn-perf.conf >/dev/null 2>&1 || true
+
 	health_preflight || return 1
 
 	zap=$(uci_get zapret_enabled)
@@ -67,12 +73,18 @@ start_service() {
 	fi
 
 	if [ "$vpn" = "1" ]; then
+		command -v bulk_wg_uci_defaults >/dev/null 2>&1 && bulk_wg_uci_defaults
 		if sb_start; then
+			command -v fast_start >/dev/null 2>&1 && fast_start || true
+			if command -v bulk_wg_apply >/dev/null 2>&1; then
+				RVPN_INIT_START=1 bulk_wg_apply || true
+			fi
 			nft_apply_vpn || log "WARN: nft vpn failed"
 			vpn_ok=1
 		else
 			log "VPN start failed — fail-open (no FakeIP DNS)"
 			nft_flush_vpn
+			command -v bulk_wg_flush >/dev/null 2>&1 && bulk_wg_flush
 		fi
 	fi
 
@@ -89,6 +101,7 @@ start_service() {
 	nft_apply_quic
 	nft_apply_doh
 	nft_apply_mss
+	nft_apply_offload
 	adblock_apply 2>/dev/null || true
 
 	if ! wan_ok; then

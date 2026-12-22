@@ -3,7 +3,8 @@ param(
   [string]$RouterHost = "192.168.1.1",
   [string]$User = "root",
   [string]$Password = "",
-  [string]$Plink = "plink"
+  [string]$Plink = "plink",
+  [switch]$NoRestart
 )
 
 $ErrorActionPreference = "Stop"
@@ -66,8 +67,10 @@ $files = @(
   @{ L = "usr\lib\rvpn\health.sh"; R = "/usr/lib/rvpn/health.sh" },
   @{ L = "usr\lib\rvpn\cidr-sync.sh"; R = "/usr/lib/rvpn/cidr-sync.sh" },
   @{ L = "usr\lib\rvpn\watchdog.sh"; R = "/usr/lib/rvpn/watchdog.sh" },
+  @{ L = "usr\lib\rvpn\bulk-wg.sh"; R = "/usr/lib/rvpn/bulk-wg.sh" },
   @{ L = "usr\lib\rvpn\sub.sh"; R = "/usr/lib/rvpn/sub.sh" },
   @{ L = "usr\lib\rvpn\node-pool.sh"; R = "/usr/lib/rvpn/node-pool.sh" },
+  @{ L = "usr\lib\rvpn\cursor-pool.sh"; R = "/usr/lib/rvpn/cursor-pool.sh" },
   @{ L = "usr\lib\rvpn\ui-api.sh"; R = "/usr/lib/rvpn/ui-api.sh" },
   @{ L = "usr\lib\rvpn\clash-parse.awk"; R = "/usr/lib/rvpn/clash-parse.awk" },
   @{ L = "usr\lib\rvpn\sub-filter.awk"; R = "/usr/lib/rvpn/sub-filter.awk" },
@@ -80,7 +83,13 @@ $files = @(
   @{ L = "usr\share\rvpn\rules\adblock-allow.txt"; R = "/usr/share/rvpn/rules/adblock-allow.txt" },
   @{ L = "usr\share\rvpn\rules\vpn-domains.txt"; R = "/usr/share/rvpn/rules/vpn-domains.txt" },
   @{ L = "usr\share\rvpn\rules\patreon-domains.txt"; R = "/usr/share/rvpn/rules/patreon-domains.txt" },
+  @{ L = "usr\share\rvpn\rules\bybit-domains.txt"; R = "/usr/share/rvpn/rules/bybit-domains.txt" },
+  @{ L = "usr\share\rvpn\rules\claude-domains.txt"; R = "/usr/share/rvpn/rules/claude-domains.txt" },
   @{ L = "usr\share\rvpn\rules\cursor-domains.txt"; R = "/usr/share/rvpn/rules/cursor-domains.txt" },
+  @{ L = "usr\share\rvpn\rules\youtube-domains.txt"; R = "/usr/share/rvpn/rules/youtube-domains.txt" },
+  @{ L = "usr\share\rvpn\rules\bulk-wg-cidr.txt"; R = "/usr/share/rvpn/rules/bulk-wg-cidr.txt" },
+  @{ L = "usr\share\rvpn\rules\discord-domains.txt"; R = "/usr/share/rvpn/rules/discord-domains.txt" },
+  @{ L = "usr\share\rvpn\rules\twitch-domains.txt"; R = "/usr/share/rvpn/rules/twitch-domains.txt" },
   @{ L = "usr\share\rvpn\rules\vpn-cidr.txt"; R = "/usr/share/rvpn/rules/vpn-cidr.txt" },
   @{ L = "usr\share\rvpn\rules\games-domains.txt"; R = "/usr/share/rvpn/rules/games-domains.txt" },
   @{ L = "usr\share\rvpn\rules\games-user.txt"; R = "/usr/share/rvpn/rules/games-user.txt" },
@@ -158,7 +167,31 @@ if (Test-Path $nfqLocal) {
 }
 
 Write-Host "Permissions + uhttpd :81..."
-$remoteSetup = @'
+if ($NoRestart) {
+  $remoteSetup = @'
+chmod +x /etc/init.d/rvpn /usr/bin/rvpnctl /www/rvpn/cgi-bin/rvpn.cgi /usr/lib/rvpn/*.sh
+uci -q get rvpn.main.bulk_wg_enabled >/dev/null || uci set rvpn.main.bulk_wg_enabled='0'
+uci -q get rvpn.main.bulk_wg_iface >/dev/null || uci set rvpn.main.bulk_wg_iface='wgfi'
+uci -q get rvpn.main.bulk_wg_mark >/dev/null || uci set rvpn.main.bulk_wg_mark='0x20'
+uci -q get rvpn.main.bulk_wg_table >/dev/null || uci set rvpn.main.bulk_wg_table='120'
+uci -q get rvpn.main.bulk_wg_mtu >/dev/null || uci set rvpn.main.bulk_wg_mtu='1420'
+uci -q get rvpn.main.bulk_wg_hs_stale_sec >/dev/null || uci set rvpn.main.bulk_wg_hs_stale_sec='180'
+uci commit rvpn
+SB=$(cat /tmp/rvpn/sing-box.pid 2>/dev/null || true)
+. /usr/lib/rvpn/common.sh
+. /usr/lib/rvpn/dns.sh
+. /usr/lib/rvpn/nft.sh
+. /usr/lib/rvpn/singbox.sh
+. /usr/lib/rvpn/watchdog.sh
+nft_apply_vpn || true
+nft_apply_quic || true
+nft_apply_mss || true
+watchdog_start
+echo "HOT_OK sb_before=$SB sb_after=$(cat /tmp/rvpn/sing-box.pid 2>/dev/null) vpn=$(uci -q get rvpn.main.vpn_enabled)"
+pgrep -af sing-box || true
+'@
+} else {
+  $remoteSetup = @'
 chmod +x /etc/init.d/rvpn /usr/bin/rvpnctl /www/rvpn/cgi-bin/rvpn.cgi /usr/lib/rvpn/*.sh
 # deps for nfqws (ignore if already present)
 apk add libnetfilter-queue1 libnfnetlink0 kmod-nfnetlink-queue kmod-nft-queue kmod-nft-tproxy kmod-nft-socket 2>/dev/null || true
@@ -166,6 +199,12 @@ apk add libnetfilter-queue1 libnfnetlink0 kmod-nfnetlink-queue kmod-nft-queue km
 zap=$(uci -q get rvpn.main.zapret_enabled || echo 0)
 vpn=$(uci -q get rvpn.main.vpn_enabled || echo 0)
 uci -q get rvpn.main.zapret_strategy >/dev/null || uci set rvpn.main.zapret_strategy=general_alt11
+uci -q get rvpn.main.bulk_wg_enabled >/dev/null || uci set rvpn.main.bulk_wg_enabled='0'
+uci -q get rvpn.main.bulk_wg_iface >/dev/null || uci set rvpn.main.bulk_wg_iface='wgfi'
+uci -q get rvpn.main.bulk_wg_mark >/dev/null || uci set rvpn.main.bulk_wg_mark='0x20'
+uci -q get rvpn.main.bulk_wg_table >/dev/null || uci set rvpn.main.bulk_wg_table='120'
+uci -q get rvpn.main.bulk_wg_mtu >/dev/null || uci set rvpn.main.bulk_wg_mtu='1420'
+uci -q get rvpn.main.bulk_wg_hs_stale_sec >/dev/null || uci set rvpn.main.bulk_wg_hs_stale_sec='180'
 uci commit rvpn
 
 # uhttpd instance for UI
@@ -200,6 +239,7 @@ sing-box version 2>/dev/null | head -1
 ls -la /opt/rvpn /usr/share/rvpn/bin /var/run/rvpn-nfq 2>/dev/null
 pgrep -a nfqws || true
 '@
+}
 
 # send setup via base64 too
 $setupPath = Join-Path $env:TEMP "rvpn-remote-setup.sh"

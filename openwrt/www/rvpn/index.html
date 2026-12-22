@@ -5,20 +5,19 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
 <title>Skvoz - Настройка</title>
 <style>
-@import url('https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;700&family=Syne:wght@400;600;800&display=swap');
 :root {
-  --ink: #0f1a14;
+  --ink: #101816;
   --accent: #1f6b4a;
   --accent-hover: #175438;
-  --bg: #f4f6f5;
+  --bg: #eef3f0;
   --surface: #ffffff;
-  --text: #2c3631;
-  --text-muted: #6b7a73;
-  --border: #e0e6e3;
+  --text: #24302b;
+  --text-muted: #5f736a;
+  --border: #d7e2dc;
   --error: #d93838;
-  --success: #28a745;
-  --font-ui: 'DM Sans', sans-serif;
-  --font-display: 'Syne', sans-serif;
+  --success: #1f7a45;
+  --font-ui: "Segoe UI", system-ui, sans-serif;
+  --font-display: "Segoe UI", system-ui, sans-serif;
 }
 * { box-sizing: border-box; }
 html, body {
@@ -82,10 +81,28 @@ textarea { resize: vertical; min-height: 8rem; }
 .flex-col { display: flex; flex-direction: column; gap: 1rem; }
 .badge { display: inline-block; padding: 0.25rem 0.5rem; border-radius: 1rem; font-size: 0.75rem; font-weight: bold; }
 .log-box { font-family: monospace; font-size: 0.85rem; background: var(--ink); color: #00ff00; padding: 1rem; border-radius: 0.5rem; overflow-y: auto; white-space: pre-wrap; word-wrap: break-word; }
+.log-toolbar { display: flex; justify-content: space-between; align-items: center; gap: 0.75rem; margin-bottom: 0.5rem; flex-wrap: wrap; }
+.live-badge { display: inline-flex; align-items: center; gap: 0.45rem; font-size: 0.85rem; font-weight: 600; color: var(--text-muted); }
+.live-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--success); display: inline-block; animation: livePulse 1.5s infinite; }
+.live-dot.paused { background: var(--text-muted); animation: none; }
+.live-dot.err { background: var(--error); animation: none; }
+@keyframes livePulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.3; } }
+.btn-sm { padding: 0.35rem 0.75rem; font-size: 0.85rem; }
 
 /* Chips */
 .chips { display: flex; flex-wrap: wrap; gap: 0.5rem; }
 .chip { background: var(--border); padding: 0.35rem 0.75rem; border-radius: 1rem; font-size: 0.85rem; font-weight: 500; }
+.chip button { background: transparent; color: inherit; border: 0; padding: 0 0 0 0.35rem; font-size: 1rem; line-height: 1; }
+.chart-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 1rem; margin-bottom: 1.5rem; }
+.chart-card { background: var(--surface); border: 1px solid var(--border); border-radius: 1rem; padding: 0.9rem 1rem 0.6rem; }
+.chart-card h3 { margin: 0 0 0.35rem; font-size: 0.95rem; }
+.chart-card p { margin: 0 0 0.4rem; color: var(--text-muted); font-size: 0.8rem; }
+.chart-card canvas { width: 100%; height: 140px; display: block; }
+.list-toolbar { display: flex; gap: 0.75rem; flex-wrap: wrap; align-items: center; margin-bottom: 0.75rem; }
+.list-toolbar input, .list-toolbar select { margin: 0; }
+.list-meta { color: var(--text-muted); font-size: 0.85rem; }
+.list-scroll { display: flex; flex-wrap: wrap; gap: 0.45rem; max-height: 280px; overflow: auto; padding: 0.75rem; background: var(--bg); border-radius: 0.75rem; margin-bottom: 1rem; }
+@media (max-width: 800px) { .chart-grid { grid-template-columns: 1fr; } }
 
 .toast { position: fixed; bottom: 2rem; right: 2rem; background: var(--ink); color: white; padding: 1rem 1.5rem; border-radius: 0.5rem; transition: opacity 0.3s, transform 0.3s; opacity: 0; transform: translateY(20px); pointer-events: none; z-index: 1000; box-shadow: 0 4px 12px rgba(0,0,0,0.2); }
 .toast.show { opacity: 1; transform: translateY(0); }
@@ -239,7 +256,27 @@ textarea { resize: vertical; min-height: 8rem; }
             <button onclick="doFailsafe('hard')" style="background:#b91c1c;border-color:#b91c1c;">Выключить VPN+Zapret</button>
           </div>
         </div>
-        <div class="flex-col" id="dash-status" style="margin-bottom: 2rem;">Загрузка...</div>
+        <div class="flex-col" id="dash-status" style="margin-bottom: 1.25rem;">Загрузка...</div>
+        <div class="chips" style="margin-bottom: 1.5rem;">
+          <span class="chip">Discord и Cursor — одна Reality-нода, без перебора</span>
+          <span class="chip">YouTube — напрямую, zapret</span>
+          <span class="chip">Telegram, Zoom, Viber — VPN</span>
+          <span class="chip">Claude — свой HY2, постоянный IP</span>
+          <span class="chip">Ubisoft — напрямую, вместе с капчей</span>
+          <span class="chip">Списки IP обновляются сами по воскресеньям</span>
+        </div>
+        <div class="chart-grid">
+          <div class="chart-card">
+            <h3>Нагрузка роутера</h3>
+            <p id="chart-load-caption">Почасовые замеры</p>
+            <canvas id="chart-load" width="640" height="140"></canvas>
+          </div>
+          <div class="chart-card">
+            <h3>Устройства в сети</h3>
+            <p id="chart-lan-caption">Клиенты LAN</p>
+            <canvas id="chart-lan" width="640" height="140"></canvas>
+          </div>
+        </div>
         <h3>Управление слоями</h3>
         <div class="flex" style="flex-wrap: wrap;">
           <button id="btn-layer-vpn" onclick="toggleLayer('vpn', this)">VPN: Загрузка</button>
@@ -294,7 +331,7 @@ textarea { resize: vertical; min-height: 8rem; }
         <div id="dash-categories" class="chips" style="margin-bottom: 2rem;"></div>
 
         <h3 style="border-top: 1px solid var(--border); padding-top: 1.5rem;">Редактор списков</h3>
-        <div class="flex" style="align-items: flex-start; flex-wrap: wrap; margin-bottom: 0.75rem;">
+        <div class="list-toolbar">
           <select id="edit_domain_list" style="width:auto; min-width: 220px;" onchange="loadListEditor()">
             <option value="vpn">VPN — свои</option>
             <option value="vpn-shipped">VPN — базовый список</option>
@@ -304,11 +341,16 @@ textarea { resize: vertical; min-height: 8rem; }
             <option value="games-shipped">Игры — базовый</option>
             <option value="allow">Adblock allow</option>
           </select>
-          <button onclick="loadListEditor()" class="outline">Загрузить</button>
-          <button id="edit_domain_save" onclick="saveListEditor()">Сохранить список</button>
+          <input type="search" id="list_filter" placeholder="Найти домен" style="flex:1; min-width: 160px;" oninput="renderListChips()">
+          <span class="list-meta" id="list_count"></span>
         </div>
-        <textarea id="edit_domain_text" rows="12" placeholder="по одному домену на строку" style="width:100%; font-family: ui-monospace, monospace; font-size: 0.85rem; margin-bottom: 1.5rem;"></textarea>
-        <div id="dash-list-chips" class="chips" style="margin-bottom: 2rem;"></div>
+        <div class="list-toolbar">
+          <input type="text" id="list_add_name" placeholder="добавить домен" style="flex:1; min-width: 180px;" onkeydown="if(event.key==='Enter'){event.preventDefault();addListDomain();}">
+          <button type="button" id="list_add_btn" onclick="addListDomain()">Добавить</button>
+          <button type="button" id="edit_domain_save" onclick="saveListEditor()">Сохранить список</button>
+        </div>
+        <div id="dash-list-chips" class="list-scroll"></div>
+        <textarea id="edit_domain_text" rows="8" placeholder="по одному домену на строку" style="width:100%; font-family: ui-monospace, monospace; font-size: 0.85rem; margin-bottom: 1.5rem;" oninput="renderListChips()"></textarea>
 
         <h3>Быстро добавить один домен</h3>
         <div class="flex" style="align-items: flex-start; flex-wrap: wrap;">
@@ -355,13 +397,22 @@ textarea { resize: vertical; min-height: 8rem; }
         <div class="flex" style="flex-wrap: wrap; margin-bottom: 1.5rem;">
           <button onclick="checkUpdate()">Проверить обновления</button>
           <button onclick="doUpdate()" class="outline">Обновить прошивку</button>
-          <button onclick="getLog()" class="outline">Логи сервиса</button>
+          <button id="btn-sys-log" onclick="toggleLiveLog()" class="outline">Логи сервиса</button>
           <button onclick="sysCmd('start')">Включить сервис</button>
           <button onclick="sysCmd('restart')" class="outline">Перезапуск</button>
           <button onclick="sysCmd('stop')" class="outline" style="color:var(--error); border-color:var(--error);">Остановить сервис</button>
           <button onclick="doFailsafe('hard')" class="outline" style="color:var(--error); border-color:var(--error);">Аварийный сброс</button>
         </div>
-        <pre id="sys-log-res" class="log-box" style="height: 350px; display:none;"></pre>
+        <div id="sys-log-wrap" style="display:none;">
+          <div class="log-toolbar">
+            <span id="sys-log-status" class="live-badge"><span class="live-dot"></span>LIVE</span>
+            <div class="flex" style="gap:0.5rem;">
+              <button id="btn-sys-log-pause" class="outline btn-sm" onclick="toggleLogPause()">Пауза</button>
+              <button class="outline btn-sm" onclick="stopLiveLog(true)">Скрыть</button>
+            </div>
+          </div>
+          <pre id="sys-log-res" class="log-box" style="height: 380px;"></pre>
+        </div>
       </div>
     </div>
   </div>
@@ -637,24 +688,84 @@ async function refreshDashSub() {
   await refreshSub();
   setTimeout(fetchSubs, 5000);
 }
+function listLines() {
+  const ta = document.getElementById('edit_domain_text');
+  if (!ta) return [];
+  const seen = {};
+  return ta.value.split(/\n/).map(s => s.trim()).filter(s => s && !s.startsWith('#')).filter(s => {
+    if (seen[s]) return false;
+    seen[s] = 1;
+    return true;
+  });
+}
+function renderListChips() {
+  const box = document.getElementById('dash-list-chips');
+  const count = document.getElementById('list_count');
+  if (!box) return;
+  const layer = document.getElementById('edit_domain_list').value;
+  const shipped = /shipped/.test(layer);
+  const q = (document.getElementById('list_filter').value || '').trim().toLowerCase();
+  const lines = listLines();
+  const shown = q ? lines.filter(d => d.toLowerCase().indexOf(q) !== -1) : lines;
+  if (count) count.textContent = shown.length + (q ? ' из ' + lines.length : '') + ' доменов';
+  box.replaceChildren();
+  if (!shown.length) {
+    const empty = document.createElement('span');
+    empty.className = 'list-meta';
+    empty.textContent = lines.length ? 'Ничего не найдено' : 'Список пуст';
+    box.appendChild(empty);
+    return;
+  }
+  shown.forEach(d => {
+    const chip = document.createElement('div');
+    chip.className = 'chip';
+    chip.textContent = d;
+    if (!shipped) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.textContent = '×';
+      btn.title = 'Удалить';
+      btn.onclick = () => removeListDomain(d);
+      chip.appendChild(btn);
+    }
+    box.appendChild(chip);
+  });
+}
+async function removeListDomain(domain) {
+  const ta = document.getElementById('edit_domain_text');
+  ta.value = ta.value.split(/\n/).filter(s => s.trim() !== domain).join('\n');
+  renderListChips();
+  await saveListEditor();
+}
+async function addListDomain() {
+  const layer = document.getElementById('edit_domain_list').value;
+  if (/shipped/.test(layer)) return showToast('Базовый список только для чтения');
+  const input = document.getElementById('list_add_name');
+  const name = (input.value || '').trim().toLowerCase();
+  if (!/^[a-z0-9._-]+\.[a-z0-9._-]+$/.test(name)) return showToast('Нужен домен, например example.com');
+  const ta = document.getElementById('edit_domain_text');
+  if (listLines().indexOf(name) !== -1) return showToast('Уже в списке');
+  ta.value = (ta.value.replace(/\s+$/, '') + '\n' + name).replace(/^\n/, '');
+  input.value = '';
+  renderListChips();
+  await saveListEditor();
+}
 async function loadListEditor() {
   const layer = document.getElementById('edit_domain_list').value;
   const saveBtn = document.getElementById('edit_domain_save');
+  const addBtn = document.getElementById('list_add_btn');
   const shipped = /shipped/.test(layer);
   if (saveBtn) {
     saveBtn.disabled = shipped;
     saveBtn.title = shipped ? 'Базовые списки только для чтения — правьте пользовательские' : '';
   }
+  if (addBtn) addBtn.disabled = shipped;
   try {
     const j = await apiJson('domains-text', { layer });
     const ta = document.getElementById('edit_domain_text');
     ta.value = (j && j.text) ? j.text.replace(/\\n/g, '\n') : '';
     ta.readOnly = shipped;
-    const chips = document.getElementById('dash-list-chips');
-    const lines = ta.value.split(/\n/).map(s => s.trim()).filter(Boolean);
-    chips.innerHTML = lines.map(d =>
-      `<div class="chip">${d} <span style="cursor:pointer;margin-left:0.35rem;opacity:0.7" onclick="delDomainChip('${layer}','${d.replace(/'/g, '')}')">×</span></div>`
-    ).join('') || '<span style="color:var(--text-muted)">Список пуст</span>';
+    renderListChips();
   } catch (e) { showToast('Не удалось загрузить список'); }
 }
 async function saveListEditor() {
@@ -846,11 +957,18 @@ function switchTab(tab) {
   document.getElementById('tab-' + tab).classList.remove('hidden');
   currentTab = tab;
 
+  if (tab !== 'sys' && typeof logLive !== 'undefined' && logLive.timer) {
+    clearTimeout(logLive.timer);
+    logLive.timer = null;
+  }
   if (tab === 'status') refreshDashStatus();
   if (tab === 'vpn') { loadDashVps(); fetchSubs(); loadPoolUI(); }
   if (tab === 'lists') { loadCategories('dash-categories'); loadListEditor(); }
   if (tab === 'zapret') loadZapretStrats('dash-zapret-strat');
   if (tab === 'wifi') loadWifi('dash-wifi-info', 'dash-wifi-qr');
+  if (tab === 'sys' && typeof logLive !== 'undefined' && logLive.open && !logLive.paused) {
+    fetchLogOnce(false);
+  }
 }
 
 function initDashboard() {
@@ -903,11 +1021,60 @@ async function refreshDashStatus() {
     updateToggleBtn(document.getElementById('btn-layer-vpn'), 'VPN', vpnOn);
     updateToggleBtn(document.getElementById('btn-layer-zapret'), 'Zapret', zapOn);
     updateToggleBtn(document.getElementById('btn-layer-adblock'), 'Adblock', adbOn);
+    drawLoadCharts().catch(() => {});
   } catch (e) {
     document.getElementById('dash-status').innerHTML = 'Ошибка загрузки статуса';
   }
 }
 
+function drawSeries(canvasId, values, color, captionId, unit) {
+  const canvas = document.getElementById(canvasId);
+  const caption = document.getElementById(captionId);
+  if (!canvas) return;
+  const w = canvas.clientWidth || 320;
+  const h = 140;
+  const dpr = window.devicePixelRatio || 1;
+  canvas.width = Math.floor(w * dpr);
+  canvas.height = Math.floor(h * dpr);
+  const g = canvas.getContext('2d');
+  g.setTransform(dpr, 0, 0, dpr, 0, 0);
+  g.clearRect(0, 0, w, h);
+  if (!values.length) {
+    g.fillStyle = '#5f736a';
+    g.font = '14px Segoe UI, sans-serif';
+    g.fillText('Пока нет замеров — они появятся в течение часа', 12, 72);
+    if (caption) caption.textContent = 'Нет данных';
+    return;
+  }
+  const max = Math.max.apply(null, values.concat([1]));
+	const last = values[values.length - 1];
+  if (caption) caption.textContent = 'Сейчас ' + (Math.round(last * 10) / 10) + unit + ' · ' + values.length + ' точек';
+  const pad = 8;
+  const pts = values.map((v, i) => ({
+    x: pad + (values.length === 1 ? 0 : (i / (values.length - 1)) * (w - pad * 2)),
+    y: h - pad - (v / max) * (h - pad * 2)
+  }));
+  g.beginPath();
+  g.moveTo(pts[0].x, h - pad);
+  pts.forEach(p => g.lineTo(p.x, p.y));
+  g.lineTo(pts[pts.length - 1].x, h - pad);
+  g.closePath();
+  g.fillStyle = color;
+  g.globalAlpha = 0.12;
+  g.fill();
+  g.globalAlpha = 1;
+  g.beginPath();
+  g.strokeStyle = color;
+  g.lineWidth = 2;
+  pts.forEach((p, i) => { if (i === 0) g.moveTo(p.x, p.y); else g.lineTo(p.x, p.y); });
+  g.stroke();
+}
+async function drawLoadCharts() {
+  const j = await apiJson('load_json');
+  const samples = (j && j.samples) ? j.samples : [];
+  drawSeries('chart-load', samples.map(s => (Number(s.load_x100) || 0) / 100), '#1f6b4a', 'chart-load-caption', '');
+  drawSeries('chart-lan', samples.map(s => Number(s.lan) || 0), '#1d4e89', 'chart-lan-caption', ' устр.');
+}
 function updateToggleBtn(btn, name, state) {
   if(!btn) return;
   const isOn = (state == 1 || state === '1' || state === true);
@@ -1063,19 +1230,146 @@ async function doUpdate() {
     showToast('Обновление ещё идёт — обновите страницу позже');
   } catch (e) { showToast('Ошибка при обновлении'); }
 }
-async function getLog() {
-  const el = document.getElementById('sys-log-res');
-  el.style.display = 'block';
-  el.innerText = 'Чтение логов...';
-  try { el.innerText = await apiText('log') || 'Логи пусты'; } 
-  catch (e) { el.innerText = 'Ошибка чтения логов'; }
+const logLive = {
+  open: false,
+  paused: false,
+  timer: null,
+  inFlight: false,
+  lastText: '',
+  intervalMs: 1500
+};
+
+function setLogStatus(mode, text) {
+  const st = document.getElementById('sys-log-status');
+  if (!st) return;
+  const dot = document.createElement('span');
+  dot.className = 'live-dot' + (mode === 'paused' ? ' paused' : (mode === 'err' ? ' err' : ''));
+  st.replaceChildren(dot, document.createTextNode(text));
 }
+
+function scheduleLogPoll() {
+  if (logLive.timer) {
+    clearTimeout(logLive.timer);
+    logLive.timer = null;
+  }
+  if (!logLive.open || logLive.paused || currentTab !== 'sys' || document.hidden) return;
+  logLive.timer = setTimeout(() => fetchLogOnce(false), logLive.intervalMs);
+}
+
+async function fetchLogOnce(forceScroll) {
+  if (!logLive.open || logLive.inFlight) return;
+  if (logLive.timer) {
+    clearTimeout(logLive.timer);
+    logLive.timer = null;
+  }
+  const el = document.getElementById('sys-log-res');
+  if (!el) return;
+  logLive.inFlight = true;
+  try {
+    const txt = await apiText('log', { lines: 200 });
+    const display = txt || 'Логи пусты';
+    const atBottom = (el.scrollHeight - el.scrollTop - el.clientHeight) < 40;
+    if (display !== logLive.lastText) {
+      logLive.lastText = display;
+      el.textContent = display;
+    }
+    if (forceScroll || atBottom) {
+      el.scrollTop = el.scrollHeight;
+    }
+    setLogStatus('live', 'LIVE · ' + new Date().toLocaleTimeString('ru-RU'));
+  } catch (e) {
+    if (!logLive.lastText) {
+      el.textContent = 'Ошибка чтения логов';
+    }
+    setLogStatus('err', 'Переподключение…');
+  } finally {
+    logLive.inFlight = false;
+    scheduleLogPoll();
+  }
+}
+
+function toggleLiveLog() {
+  if (logLive.open) {
+    stopLiveLog(true);
+    return;
+  }
+  const wrap = document.getElementById('sys-log-wrap');
+  const el = document.getElementById('sys-log-res');
+  const btn = document.getElementById('btn-sys-log');
+  const pauseBtn = document.getElementById('btn-sys-log-pause');
+  if (!wrap || !el) return;
+
+  logLive.open = true;
+  logLive.paused = false;
+  wrap.style.display = 'block';
+  if (btn) {
+    btn.classList.remove('outline');
+    btn.textContent = 'Логи сервиса ●';
+  }
+  if (pauseBtn) pauseBtn.textContent = 'Пауза';
+  if (!logLive.lastText) el.textContent = 'Чтение логов...';
+  setLogStatus('live', 'LIVE');
+  fetchLogOnce(true);
+}
+
+function toggleLogPause() {
+  if (!logLive.open) return;
+  logLive.paused = !logLive.paused;
+  const pauseBtn = document.getElementById('btn-sys-log-pause');
+  if (logLive.paused) {
+    if (logLive.timer) {
+      clearTimeout(logLive.timer);
+      logLive.timer = null;
+    }
+    if (pauseBtn) pauseBtn.textContent = 'Продолжить';
+    setLogStatus('paused', 'Пауза');
+  } else {
+    if (pauseBtn) pauseBtn.textContent = 'Пауза';
+    setLogStatus('live', 'LIVE');
+    fetchLogOnce(false);
+  }
+}
+
+function stopLiveLog(hide) {
+  if (logLive.timer) {
+    clearTimeout(logLive.timer);
+    logLive.timer = null;
+  }
+  logLive.open = false;
+  logLive.paused = false;
+  const wrap = document.getElementById('sys-log-wrap');
+  const btn = document.getElementById('btn-sys-log');
+  const pauseBtn = document.getElementById('btn-sys-log-pause');
+  if (btn) {
+    btn.classList.add('outline');
+    btn.textContent = 'Логи сервиса';
+  }
+  if (pauseBtn) pauseBtn.textContent = 'Пауза';
+  if (hide && wrap) wrap.style.display = 'none';
+}
+
+function getLog() { return toggleLiveLog(); }
+
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) {
+    if (logLive.timer) {
+      clearTimeout(logLive.timer);
+      logLive.timer = null;
+    }
+  } else if (logLive.open && !logLive.paused && currentTab === 'sys') {
+    fetchLogOnce(false);
+  }
+});
+
 async function sysCmd(cmd) {
   const labels = { start: 'Включение', stop: 'Остановка', restart: 'Перезапуск' };
   showToast((labels[cmd] || cmd) + '...');
   try {
     await apiText(cmd);
     showToast(`Команда «${cmd}» отправлена`);
+    if (logLive.open && !logLive.paused) {
+      setTimeout(() => fetchLogOnce(false), 600);
+    }
     setTimeout(() => { try { refreshDashStatus(); } catch (_) {} }, 2500);
   } catch (e) { showToast(`Ошибка выполнения команды ${cmd}`); }
 }

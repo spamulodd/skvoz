@@ -3,7 +3,14 @@
     "id": "youtube",
     "title_ru": "YouTube",
     "layer": "vpn",
-    "sources": ["rules/vpn-domains.txt"],
+    "sources": ["rules/youtube-domains.txt"],
+    "enabled_default": true
+  },
+  {
+    "id": "twitch",
+    "title_ru": "Twitch",
+    "layer": "vpn",
+    "sources": ["rules/twitch-domains.txt"],
     "enabled_default": true
   },
   {
@@ -17,7 +24,7 @@
     "id": "discord",
     "title_ru": "Discord",
     "layer": "vpn",
-    "sources": ["rules/vpn-domains.txt"],
+    "sources": ["rules/discord-domains.txt", "rules/vpn-cidr.txt"],
     "enabled_default": true
   },
   {

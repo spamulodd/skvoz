@@ -9,18 +9,27 @@ DNS_MARK_FILE=/tmp/rvpn/dns.applied
 DNS_BACKUP=/tmp/rvpn/dns.backup
 DNS_AAAA_BACKUP=/tmp/rvpn/dns.aaaa.backup
 DNS_LOCALUSE_BACKUP=/tmp/rvpn/dns.localuse.backup
+DNS_RESTART_COOLDOWN=/tmp/rvpn/dns.restart.ts
+DNS_RESTART_PENDING=/tmp/rvpn/dns.restart.pending
+DNS_RESTART_DRAIN_PID=/tmp/rvpn/dns.restart.drain.pid
+DNS_RESTART_MIN_INTERVAL=3
+# OpenWrt default cachesize is 150 — too small for FakeIP + Telegram DC churn.
+DNS_CACHE_SIZE=4000
 # Persistent copy — /tmp is wiped on reboot; FakeIP in UCI must not lose the real upstream.
 DNS_PERSIST_DIR=/etc/rvpn/dns-backup
-# Patreon synthetic IPs (198.19/16) — dnsmasq address=/… (sing-box allows only one FakeIP server)
+# Patreon synthetic IPs (198.19.0/24) — dnsmasq address=/… (sing-box allows only one FakeIP server)
 PATREON_DNSMASQ_CONF=/tmp/dnsmasq.d/rvpn-patreon.conf
+BYBIT_DNSMASQ_CONF=/tmp/dnsmasq.d/rvpn-bybit.conf
 
 dns_reload() {
 	/etc/init.d/dnsmasq reload >/dev/null 2>&1 || \
 		killall -HUP dnsmasq >/dev/null 2>&1 || true
 }
 
-# confdir files need a real restart; HUP ignores new/removed files (same as adblock).
-dns_confdir_restart() {
+dns_confdir_restart_now() {
+	now=$(date +%s 2>/dev/null || echo 0)
+	echo "$now" >"$DNS_RESTART_COOLDOWN"
+	rm -f "$DNS_RESTART_PENDING" 2>/dev/null || true
 	/etc/init.d/dnsmasq restart >/dev/null 2>&1 || dns_reload
 	i=0
 	while [ "$i" -lt 8 ]; do
@@ -36,10 +45,58 @@ dns_confdir_restart() {
 	return 1
 }
 
-# Map patreon-domains.txt → 198.19.0.x so LAN hits nft FakeIP /15 + early patreon outbound.
-dns_patreon_synthetic_apply() {
+# confdir files need a real restart; HUP ignores new/removed files (same as adblock).
+# Coalesce bursts (adblock + patreon + apply) and drain the last request after the window.
+dns_confdir_restart() {
+	now=$(date +%s 2>/dev/null || echo 0)
+	if [ -f "$DNS_RESTART_COOLDOWN" ] && [ "$now" != 0 ]; then
+		last=$(cat "$DNS_RESTART_COOLDOWN" 2>/dev/null)
+		case "$last" in ''|*[!0-9]*) last=0 ;; esac
+		if [ $((now - last)) -lt "$DNS_RESTART_MIN_INTERVAL" ]; then
+			echo 1 >"$DNS_RESTART_PENDING"
+			remain=$((DNS_RESTART_MIN_INTERVAL - (now - last) + 1))
+			[ "$remain" -ge 1 ] || remain=1
+			drain_pid=$(cat "$DNS_RESTART_DRAIN_PID" 2>/dev/null || true)
+			if [ -z "$drain_pid" ] || ! kill -0 "$drain_pid" 2>/dev/null; then
+				(
+					sleep "$remain"
+					rm -f "$DNS_RESTART_DRAIN_PID" 2>/dev/null || true
+					[ -f "$DNS_RESTART_PENDING" ] || exit 0
+					. /usr/lib/rvpn/common.sh
+					. /usr/lib/rvpn/dns.sh
+					dns_confdir_restart
+				) >/dev/null 2>&1 &
+				echo $! >"$DNS_RESTART_DRAIN_PID" 2>/dev/null || true
+			fi
+			log "dns: confdir restart coalesced (${DNS_RESTART_MIN_INTERVAL}s) — pending"
+			return 0
+		fi
+	fi
+	dns_confdir_restart_now
+}
+
+# Bump OpenWrt's tiny default cache. Leave a user-raised value alone.
+# Returns 0 if UCI changed (caller must commit / restart).
+dns_ensure_cachesize() {
+	want=$DNS_CACHE_SIZE
+	case "$want" in ''|*[!0-9]*) want=4000 ;; esac
+	cur=$(uci -q get dhcp.@dnsmasq[0].cachesize 2>/dev/null || true)
+	case "$cur" in
+	''|150)
+		uci set dhcp.@dnsmasq[0].cachesize="$want"
+		return 0
+		;;
+	esac
+	return 1
+}
+
+dns_synthetic_range_apply() {
+	# $1=domains file $2=dnsmasq conf $3=198.19.X  $4=log label
+	_pf=$1
+	_conf=$2
+	_octet=$3
+	_label=$4
 	mkdir -p /tmp/dnsmasq.d 2>/dev/null || true
-	# Ensure OpenWrt jail mounts confdir
 	confdir_changed=0
 	cur=$(uci -q get dhcp.@dnsmasq[0].confdir 2>/dev/null || true)
 	if [ "$cur" != "/tmp/dnsmasq.d" ]; then
@@ -47,44 +104,78 @@ dns_patreon_synthetic_apply() {
 		uci commit dhcp
 		confdir_changed=1
 	fi
-	pf=$RVPN_RULES/patreon-domains.txt
-	tmp=$PATREON_DNSMASQ_CONF.$$
+	tmp=${_conf}.$$
 	: >"$tmp"
 	n=1
-	if [ -f "$pf" ]; then
+	if [ -f "$_pf" ]; then
 		while read -r d; do
 			[ -n "$d" ] || continue
 			[ "$n" -le 254 ] || break
-			printf 'address=/%s/198.19.0.%s\n' "$d" "$n" >>"$tmp"
+			printf 'address=/%s/198.19.%s.%s\n' "$d" "$_octet" "$n" >>"$tmp"
 			n=$((n + 1))
 		done <<EOF
-$(list_domains "$pf" 2>/dev/null)
+$(list_domains "$_pf" 2>/dev/null)
 EOF
 	fi
 	changed=0
 	if [ -s "$tmp" ]; then
-		if [ ! -f "$PATREON_DNSMASQ_CONF" ] || ! cmp -s "$tmp" "$PATREON_DNSMASQ_CONF" 2>/dev/null; then
-			mv -f "$tmp" "$PATREON_DNSMASQ_CONF"
-			chmod 644 "$PATREON_DNSMASQ_CONF" 2>/dev/null || true
+		if [ ! -f "$_conf" ] || ! cmp -s "$tmp" "$_conf" 2>/dev/null; then
+			mv -f "$tmp" "$_conf"
+			chmod 644 "$_conf" 2>/dev/null || true
 			changed=1
 		else
 			rm -f "$tmp"
 		fi
-		log "dns: Patreon synthetic 198.19/16 ($(wc -l <"$PATREON_DNSMASQ_CONF" | tr -d ' ') domains)"
+		log "dns: $_label synthetic 198.19.$_octet/24 ($(wc -l <"$_conf" | tr -d ' ') domains)"
 	else
-		[ -f "$PATREON_DNSMASQ_CONF" ] && changed=1
-		rm -f "$tmp" "$PATREON_DNSMASQ_CONF"
+		[ -f "$_conf" ] && changed=1
+		rm -f "$tmp" "$_conf"
 	fi
 	if [ "$changed" = "1" ] || [ "$confdir_changed" = "1" ]; then
 		dns_confdir_restart || true
 	fi
 }
 
-dns_patreon_synthetic_clear() {
-	if [ -f "$PATREON_DNSMASQ_CONF" ]; then
-		rm -f "$PATREON_DNSMASQ_CONF" 2>/dev/null || true
+dns_synthetic_range_clear() {
+	_conf=$1
+	if [ -f "$_conf" ]; then
+		rm -f "$_conf" 2>/dev/null || true
 		dns_confdir_restart
 	fi
+}
+
+# Map patreon-domains.txt → 198.19.0.x so LAN hits nft FakeIP /15 + early patreon outbound.
+dns_filter_https_apply() {
+	mkdir -p /tmp/dnsmasq.d 2>/dev/null || true
+	f=/tmp/dnsmasq.d/rvpn-filter-rr.conf
+	printf 'filter-rr=HTTPS\nfilter-rr=SVCB\n' >"$f.$$"
+	if [ ! -f "$f" ] || ! cmp -s "$f.$$" "$f" 2>/dev/null; then
+		mv -f "$f.$$" "$f"
+		chmod 644 "$f" 2>/dev/null || true
+		dns_confdir_restart || true
+	else
+		rm -f "$f.$$"
+	fi
+}
+
+dns_filter_https_clear() {
+	f=/tmp/dnsmasq.d/rvpn-filter-rr.conf
+	[ -f "$f" ] || return 0
+	rm -f "$f"
+	dns_confdir_restart || true
+}
+
+dns_patreon_synthetic_apply() {
+	dns_synthetic_range_apply "$RVPN_RULES/patreon-domains.txt" "$PATREON_DNSMASQ_CONF" 0 Patreon
+	# Bybit is direct: drop leftover address=/bybit…/198.19.1.x
+	dns_synthetic_range_clear "$BYBIT_DNSMASQ_CONF"
+	dns_filter_https_apply
+}
+
+dns_patreon_synthetic_clear() {
+	dns_synthetic_range_clear "$PATREON_DNSMASQ_CONF"
+	dns_synthetic_range_clear "$BYBIT_DNSMASQ_CONF"
+	dns_filter_https_clear
 }
 
 dns_listen_addr() {
@@ -122,13 +213,19 @@ dns_persist_load_to_tmp() {
 	fi
 }
 
+_dns_cp_if_diff() {
+	[ -f "$1" ] || return 0
+	[ -f "$2" ] && cmp -s "$1" "$2" 2>/dev/null && return 0
+	cp -f "$1" "$2" 2>/dev/null || true
+}
+
 dns_persist_save_from_tmp() {
 	mkdir -p "$DNS_PERSIST_DIR" 2>/dev/null || true
 	dns_backup_file_sane "$DNS_BACKUP" || return 1
-	cp -f "$DNS_BACKUP" "$DNS_PERSIST_DIR/server" 2>/dev/null || true
-	[ -f "$DNS_BACKUP.noresolv" ] && cp -f "$DNS_BACKUP.noresolv" "$DNS_PERSIST_DIR/noresolv" 2>/dev/null || true
-	[ -f "$DNS_AAAA_BACKUP" ] && cp -f "$DNS_AAAA_BACKUP" "$DNS_PERSIST_DIR/aaaa" 2>/dev/null || true
-	[ -f "$DNS_LOCALUSE_BACKUP" ] && cp -f "$DNS_LOCALUSE_BACKUP" "$DNS_PERSIST_DIR/localuse" 2>/dev/null || true
+	_dns_cp_if_diff "$DNS_BACKUP" "$DNS_PERSIST_DIR/server"
+	_dns_cp_if_diff "$DNS_BACKUP.noresolv" "$DNS_PERSIST_DIR/noresolv"
+	_dns_cp_if_diff "$DNS_AAAA_BACKUP" "$DNS_PERSIST_DIR/aaaa"
+	_dns_cp_if_diff "$DNS_LOCALUSE_BACKUP" "$DNS_PERSIST_DIR/localuse"
 	return 0
 }
 
@@ -298,11 +395,17 @@ dns_heal_orphan() {
 
 dns_apply_aaaa_only() {
 	cur=$(cat "$DNS_MARK_FILE" 2>/dev/null || echo "")
+	cache_changed=0
+	dns_ensure_cachesize && cache_changed=1
 	# Always strip FakeIP if present (reboot / poisoned mark)
 	if dns_uci_points_to_fakeip; then
 		:
 	elif [ "$cur" = "aaaa" ]; then
 		dns_patreon_synthetic_clear
+		if [ "$cache_changed" = "1" ]; then
+			uci commit dhcp
+			dns_confdir_restart || true
+		fi
 		return 0
 	fi
 	dns_backup_once
@@ -312,7 +415,11 @@ dns_apply_aaaa_only() {
 		dns_clear_fakeip_upstream
 	fi
 	uci commit dhcp
-	dns_reload
+	if [ "$cache_changed" = "1" ]; then
+		dns_confdir_restart || true
+	else
+		dns_reload
+	fi
 	echo aaaa >"$DNS_MARK_FILE"
 	log "dns applied → filter_aaaa (no FakeIP)"
 }
@@ -334,10 +441,16 @@ dns_apply() {
 	# want=fakeip
 	listen=$(dns_listen_addr)
 	dns_patreon_synthetic_apply
+	cache_changed=0
+	dns_ensure_cachesize && cache_changed=1
 	if [ "$cur" = "fakeip" ]; then
 		srv=$(uci -q get dhcp.@dnsmasq[0].server 2>/dev/null || true)
 		case "$srv" in
 		*"$listen"*)
+			if [ "$cache_changed" = "1" ]; then
+				uci commit dhcp
+				dns_confdir_restart || true
+			fi
 			# Already FakeIP — Patreon confdir handled inside apply (restart if changed)
 			return 0
 			;;
@@ -351,7 +464,11 @@ dns_apply() {
 	uci set dhcp.@dnsmasq[0].noresolv='1'
 	uci set dhcp.@dnsmasq[0].localuse='1'
 	uci commit dhcp
-	dns_reload
+	if [ "$cache_changed" = "1" ]; then
+		dns_confdir_restart || true
+	else
+		dns_reload
+	fi
 	echo fakeip >"$DNS_MARK_FILE"
 	log "dns applied → FakeIP $listen + filter_aaaa"
 }

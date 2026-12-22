@@ -20,11 +20,34 @@ RVPN_SB_RELOAD_FLOCK=$RVPN_RUN/sb_reload.flock
 # Soft failsafe: persist across reboot until explicit «Включить сервис»
 RVPN_FAILSAFE_HOLD=/etc/rvpn/failsafe.hold
 RVPN_FAILSAFE_HOLD_RUN=$RVPN_RUN/failsafe.hold
+# Discord voice: hostname traffic is FakeIP, ASN traffic is vpn-cidr.
+# 50000-50100 is the narrow published RTC range used when the client has only an IP.
+DISCORD_VOICE_UDP_NFT="{ 19294-19344, 50000-50100 }"
+DISCORD_VOICE_UDP_SB_A=19294:19344
+DISCORD_VOICE_UDP_SB_B=50000:50100
+# Compat alias (older scripts)
+DISCORD_VOICE_UDP_SB=19294:19344
+# Photon PUN (Phasmophobia etc.): Game Server IP has no DNS/SNI. Do NOT include
+# 27000-27002 — that range is Steam.
+PHOTON_UDP_NFT=5055-5058
+PHOTON_UDP_SB=5055:5058
+# Viber calls/media use raw IPs (no SNI) on these ports. 80/443 stay on the domain rule.
+# UDP 9785 is the extra voice port; TCP uses the four ports from Viber's desktop guide.
+VIBER_UDP_NFT="{ 4244, 5242, 5243, 7985, 9785 }"
+VIBER_TCP_NFT="{ 4244, 5242, 5243, 7985 }"
 
-mkdir -p "$RVPN_RUN" 2>/dev/null || true
-chmod 700 "$RVPN_RUN" 2>/dev/null || true
-mkdir -p "$RVPN_NFQ_RUN" 2>/dev/null || true
-chmod 755 "$RVPN_NFQ_RUN" 2>/dev/null || true
+[ -d "$RVPN_RUN" ] || {
+	mkdir -p "$RVPN_RUN" 2>/dev/null || true
+	chmod 700 "$RVPN_RUN" 2>/dev/null || true
+}
+[ -d "$RVPN_NFQ_RUN" ] || {
+	mkdir -p "$RVPN_NFQ_RUN" 2>/dev/null || true
+	chmod 755 "$RVPN_NFQ_RUN" 2>/dev/null || true
+}
+
+_RVPN_TAB=$(printf '\t')
+_RVPN_CR=$(printf '\r')
+_RVPN_NL=$(printf '\n')
 
 log() {
 	echo "$(date '+%Y-%m-%d %H:%M:%S') $*" >>"$RVPN_LOG"
@@ -33,6 +56,13 @@ log() {
 
 uci_get() {
 	uci -q get "rvpn.main.$1"
+}
+
+# A carrier alone is not usable WAN: PPPoE exposes carrier before installing
+# the default route. Starting sing-box in that gap causes a retry storm and
+# slow DNS after every reboot.
+wan_route_ready() {
+	ip -4 route show default 2>/dev/null | grep -q '^default '
 }
 
 # Cached WAN probe (file, ~45s) — UI/status must not ping every request.
@@ -47,19 +77,46 @@ EOF
 		case "$ts" in ''|*[!0-9]*) ;; *)
 			age=$((now - ts))
 			if [ "$age" -ge 0 ] && [ "$age" -lt 45 ]; then
-				[ "$val" = "1" ]
+				# Never trust a cached success after the default route vanished.
+				[ "$val" = "1" ] && wan_route_ready
 				return $?
 			fi
 			;;
 		esac
 	fi
 	ok=0
-	if ping -c1 -W2 192.168.100.1 >/dev/null 2>&1 || ping -c1 -W2 1.1.1.1 >/dev/null 2>&1; then
-		ok=1
+	# Fast path: route + PPPoE carrier (no ping wait).
+	for _if in pppoe-wan6 pppoe-wan wan; do
+		[ -f "/sys/class/net/$_if/carrier" ] || continue
+		if [ "$(cat "/sys/class/net/$_if/carrier" 2>/dev/null)" = "1" ] && wan_route_ready; then
+			ok=1
+			break
+		fi
+	done
+	if [ "$ok" != "1" ]; then
+		if ping -c1 -W1 192.168.100.1 >/dev/null 2>&1 || ping -c1 -W1 1.1.1.1 >/dev/null 2>&1; then
+			ok=1
+		fi
 	fi
 	mkdir -p "$RVPN_RUN" 2>/dev/null || true
 	echo "$now $ok" >"$c" 2>/dev/null || true
 	[ "$ok" = "1" ]
+}
+
+# Cold boot helper: wait for a usable default route, not merely link carrier.
+# Clears the health cache each pass so an early negative result cannot delay
+# startup for its full TTL.
+wan_wait_ready() {
+	limit=${1:-30}
+	case "$limit" in ''|*[!0-9]*) limit=30 ;; esac
+	i=0
+	while [ "$i" -lt "$limit" ]; do
+		rm -f "$RVPN_RUN/wan_ok.cache" 2>/dev/null || true
+		wan_ok && return 0
+		i=$((i + 1))
+		sleep 1
+	done
+	return 1
 }
 
 # Cached nft table existence (~30s) — status/health share one probe per window.
@@ -98,7 +155,7 @@ nfqws_alive() {
 	if [ -f /tmp/rvpn/nfqws.pid ] && kill -0 "$(cat /tmp/rvpn/nfqws.pid 2>/dev/null)" 2>/dev/null; then
 		return 0
 	fi
-	pgrep -f '^/opt/rvpn/nfqws' >/dev/null 2>&1
+	pgrep -f '^/opt/rvpn/nfqws2?( |$)' >/dev/null 2>&1 || pgrep -f '^/opt/rvpn/nfqws' >/dev/null 2>&1
 }
 
 # Drop UI/status caches after nft/DNS/service state changes.
@@ -132,7 +189,7 @@ rvpn_proxy_ready() {
 # Usage: rvpn_curl [curl args...]   (do not pass -x yourself)
 rvpn_curl() {
 	if rvpn_proxy_ready; then
-		if curl --proxy "http://${RVPN_MIXED_PROXY}" "$@"; then
+		if curl --connect-timeout 5 --proxy "http://${RVPN_MIXED_PROXY}" "$@"; then
 			return 0
 		fi
 		log "rvpn_curl: proxy ${RVPN_MIXED_PROXY} failed — retry direct"
@@ -140,18 +197,25 @@ rvpn_curl() {
 	curl "$@"
 }
 
-# Escape string for JSON "..."
+# Escape string for JSON "..." (pure-shell fast path when no special chars).
 json_escape() {
-	printf '%s' "$1" | awk '
-		BEGIN { ORS="" }
-		{
-			gsub(/\\/, "\\\\")
-			gsub(/"/, "\\\"")
-			gsub(/\t/, "\\t")
-			gsub(/\r/, "\\r")
-			gsub(/\n/, "\\n")
-			print
-		}'
+	case "$1" in
+	*[\"\\]*|*"$_RVPN_TAB"*|*"$_RVPN_CR"*|*"$_RVPN_NL"*)
+		printf '%s' "$1" | awk '
+			BEGIN { ORS="" }
+			{
+				gsub(/\\/, "\\\\")
+				gsub(/"/, "\\\"")
+				gsub(/\t/, "\\t")
+				gsub(/\r/, "\\r")
+				gsub(/\n/, "\\n")
+				print
+			}'
+		;;
+	*)
+		printf '%s' "$1"
+		;;
+	esac
 }
 
 # Port 1–65535
@@ -273,6 +337,10 @@ ensure_ui_secret() {
 		uci commit rvpn
 		log "generated ui_secret"
 	fi
+	if [ -n "$s" ]; then
+		( umask 077; printf '%s\n' "$s" >"$RVPN_RUN/ui.secret" 2>/dev/null || true )
+		chmod 600 "$RVPN_RUN/ui.secret" 2>/dev/null || true
+	fi
 	echo "$s"
 }
 
@@ -295,7 +363,23 @@ clash_api_local() {
 }
 
 sb_pids() {
-	pgrep -f '/tmp/rvpn/sing-box.json' 2>/dev/null
+	if [ -f "$RVPN_RUN/sing-box.pid" ]; then
+		pid=$(cat "$RVPN_RUN/sing-box.pid" 2>/dev/null)
+		case "$pid" in
+		''|*[!0-9]*) ;;
+		*)
+			if kill -0 "$pid" 2>/dev/null && \
+				tr '\0' ' ' <"/proc/$pid/cmdline" 2>/dev/null | \
+					grep -q '^/usr/bin/sing-box run -c /tmp/rvpn/sing-box.json '; then
+				echo "$pid"
+				return 0
+			fi
+			;;
+		esac
+	fi
+	# Anchor the executable: a loose config-path match also catches SSH/ash
+	# command lines that mention the path and makes sb_kill_ours kill its caller.
+	pgrep -f '^/usr/bin/sing-box run -c /tmp/rvpn/sing-box.json' 2>/dev/null
 }
 
 # TERM first (graceful), then KILL leftovers — less FakeIP/cache disruption.
@@ -335,7 +419,9 @@ rvpn_with_lock() {
 			fi
 			sleep 1
 		done
-		"$@"
+		# Keep FD 9 in this supervisor, but never expose it to the command
+		# subtree: daemons spawned by the command would retain the lock.
+		( "$@" ) 9>&-
 	) 9>"$RVPN_SVC_LOCK"
 }
 
@@ -360,7 +446,7 @@ rvpn_with_lock_timeout() {
 			fi
 			sleep 1
 		done
-		"$@"
+		( "$@" ) 9>&-
 	) 9>"$RVPN_SVC_LOCK"
 }
 
@@ -397,21 +483,36 @@ EOF
 			;;
 		esac
 	fi
-	n=0
-	for id in $(uci -q show rvpn 2>/dev/null | sed -n 's/^rvpn\.\([^=]*\)=node$/\1/p'); do
-		en=$(uci -q get "rvpn.$id.enabled")
-		[ "$en" = "0" ] && continue
-		pbk=$(uci -q get "rvpn.$id.reality_public_key")
-		fp=$(uci -q get "rvpn.$id.fingerprint")
-		bad=0
-		if [ -n "$pbk" ] && [ "${#pbk}" -lt 20 ]; then
-			bad=1
-		fi
-		case "$fp" in
-		tcp|ws|grpc|http|h2|quic) bad=1 ;;
-		esac
-		[ "$bad" = "1" ] && n=$((n + 1))
-	done
+	n=$(uci -q show rvpn 2>/dev/null | awk '
+		/^rvpn\.[^.]+=node$/ {
+			id = $0; sub(/^rvpn\./, "", id); sub(/=node$/, "", id)
+			nodes[++cnt] = id
+			next
+		}
+		/^rvpn\.[^.]+\.(enabled|reality_public_key|fingerprint)=/ {
+			line = $0; sub(/^rvpn\./, "", line)
+			dot = index(line, ".")
+			eq = index(line, "=")
+			id = substr(line, 1, dot - 1)
+			opt = substr(line, dot + 1, eq - dot - 1)
+			val = substr(line, eq + 1)
+			gsub(/^'\''|'\''$/, "", val)
+			if (opt == "enabled") en[id] = val
+			else if (opt == "reality_public_key") pbk[id] = val
+			else if (opt == "fingerprint") fp[id] = val
+		}
+		END {
+			bad_n = 0
+			for (i = 1; i <= cnt; i++) {
+				id = nodes[i]
+				if (en[id] == "0") continue
+				if (pbk[id] != "" && length(pbk[id]) < 20) { bad_n++; continue }
+				if (fp[id] ~ /^(tcp|ws|grpc|http|h2|quic)$/) bad_n++
+			}
+			print bad_n + 0
+		}
+	')
+	case "$n" in ''|*[!0-9]*) n=0 ;; esac
 	echo "$now $n" >"$c" 2>/dev/null || true
 	echo "$n"
 }
@@ -472,13 +573,13 @@ vpn_user_del() {
 rules_merge_lists() {
 	out=$1
 	shift
-	tmp=$out.$$
-	: >"$tmp"
+	_mrg=$out.$$
+	: >"$_mrg"
 	for f in "$@"; do
-		[ -f "$f" ] && list_domains "$f" >>"$tmp"
+		[ -f "$f" ] && list_domains "$f" >>"$_mrg"
 	done
-	awk '!seen[$0]++' "$tmp" >"$tmp.u" && mv "$tmp.u" "$out"
-	rm -f "$tmp"
+	awk '!seen[$0]++' "$_mrg" >"$_mrg.u" && mv "$_mrg.u" "$out"
+	rm -f "$_mrg"
 	echo "$out"
 }
 
@@ -502,7 +603,16 @@ games_domains_merged_file() {
 	rules_merge_lists "$RVPN_RUN/games-domains.merged" "$RVPN_RULES/games-domains.txt" "$RVPN_GAMES_USER"
 }
 
-# Merge shipped + user domain lists into one file for JSON builder.
+# Merge shipped + user + role-pinned domain lists into FakeIP.
 vpn_domains_merged_file() {
-	rules_merge_lists "$RVPN_RUN/vpn-domains.merged" "$RVPN_RULES/vpn-domains.txt" "$RVPN_USER_DOMAINS"
+	# One validation/dedup pass instead of a five-stage temp-file pipeline.
+	# Never FakeIP YouTube: that forces the dead urltest path.
+	rules_merge_lists "$RVPN_RUN/vpn-domains.merged" \
+		"$RVPN_RULES/vpn-domains.txt" \
+		"$RVPN_USER_DOMAINS" \
+		"$RVPN_RULES/spotify-domains.txt" \
+		"$RVPN_RULES/cursor-domains.txt" \
+		"$RVPN_RULES/claude-domains.txt" \
+		"$RVPN_RULES/discord-domains.txt" \
+		"$RVPN_RULES/twitch-domains.txt"
 }

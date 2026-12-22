@@ -1,0 +1,6 @@
+# Claude / Claude Code — FakeIP, then pinned to own HY2 (vps-fi-hy2), not urltest.
+# A stable exit IP matters for Anthropic account and Claude Code sessions.
+claude.ai
+claude.com
+anthropic.com
+claudeusercontent.com

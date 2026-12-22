@@ -6,11 +6,15 @@
 ADBLOCK_SEED=$RVPN_RULES/adblock-seed.txt
 ADBLOCK_USER=$RVPN_RULES/adblock-user.txt
 ADBLOCK_ALLOW=$RVPN_RULES/adblock-allow.txt
-ADBLOCK_CACHE=$RVPN_RUN/adblock.cache.txt
+if [ -d /opt/rvpn ]; then
+	ADBLOCK_CACHE=/opt/rvpn/adblock.cache.txt
+else
+	ADBLOCK_CACHE=$RVPN_RUN/adblock.cache.txt
+fi
 ADBLOCK_CONF=$RVPN_RUN/adblock.dnsmasq
 ADBLOCK_META=$RVPN_RUN/adblock.meta
 ADBLOCK_LINK=/tmp/dnsmasq.d/rvpn-adblock.conf
-ADBLOCK_DEFAULT_URL='https://small.oisd.nl/'
+ADBLOCK_DEFAULT_URL='https://raw.githubusercontent.com/sjhgvr/oisd/main/domainswild2_small.txt'
 
 adblock_enabled() {
 	[ "$(uci_get adblock_enabled)" = "1" ]
@@ -141,7 +145,7 @@ adblock_fetch() {
 	mkdir -p "$RVPN_RUN"
 	raw=$RVPN_RUN/adblock.fetch.$$
 	if command -v curl >/dev/null 2>&1; then
-		curl -fsSL --connect-timeout 20 --max-time 180 -A 'skvoz-adblock/1.0' "$url" -o "$raw" || {
+		rvpn_curl -fsSL --connect-timeout 20 --max-time 180 -A 'skvoz-adblock/1.0' "$url" -o "$raw" || {
 			rm -f "$raw"
 			return 1
 		}
@@ -166,7 +170,7 @@ adblock_fetch() {
 	n=$(wc -l <"$norm" | tr -d ' ')
 	# Safety: upstream small list should be large; don't clobber good cache
 	prev=0
-	[ -f "$ADBLOCK_CACHE" ] && prev=$(adblock_normalize_stream <"$ADBLOCK_CACHE" | wc -l | tr -d ' ')
+	[ -f "$ADBLOCK_CACHE" ] && prev=$(wc -l <"$ADBLOCK_CACHE" 2>/dev/null | tr -d ' ')
 	if [ "${n:-0}" -lt 1000 ]; then
 		if [ "${prev:-0}" -ge 1000 ]; then
 			log "adblock: fetch too small ($n) — keep cache ($prev)"
@@ -224,17 +228,10 @@ adblock_install_conf() {
 }
 
 adblock_dns_restart() {
-	# conf-dir files need a real restart; HUP is not enough
-	/etc/init.d/dnsmasq restart >/dev/null 2>&1 || true
-	# brief wait + recover if conf broke dnsmasq
-	i=0
-	while [ "$i" -lt 8 ]; do
-		if pgrep -x dnsmasq >/dev/null 2>&1 || pgrep dnsmasq >/dev/null 2>&1; then
-			return 0
-		fi
-		i=$((i + 1))
-		sleep 1
-	done
+	# conf-dir files need a real restart; coalesce with dns_apply via dns_confdir_restart
+	if dns_confdir_restart; then
+		return 0
+	fi
 	log "adblock: dnsmasq failed to start — removing conf and recovering"
 	adblock_remove_conf
 	/etc/init.d/dnsmasq restart >/dev/null 2>&1 || true

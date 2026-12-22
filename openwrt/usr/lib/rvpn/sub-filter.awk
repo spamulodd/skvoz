@@ -12,6 +12,9 @@ BEGIN {
 	max = ENVIRON["MAX"] + 0
 	if (max < 1) max = 24
 	npref = split(prefer, pref, ",")
+	for (i = 1; i <= npref; i++) {
+		gsub(/^[[:space:]]+|[[:space:]]+$/, "", pref[i])
+	}
 	nsk = split(skip, sk, ",")
 	for (i = 1; i <= nsk; i++) {
 		gsub(/^[[:space:]]+|[[:space:]]+$/, "", sk[i])
@@ -32,7 +35,6 @@ function token_of(type, network, pbk,   t) {
 }
 function rank_of(tok,   i) {
 	for (i = 1; i <= npref; i++) {
-		gsub(/^[[:space:]]+|[[:space:]]+$/, "", pref[i])
 		if (pref[i] == tok) return i
 	}
 	return 99

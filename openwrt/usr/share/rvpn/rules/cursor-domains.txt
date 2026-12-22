@@ -1,7 +1,55 @@
-# Cursor / Anysphere — FakeIP via vpn-domains, route to role=cursor (TCP Reality).
-# HY2 UDP on Rostelecom drops long-lived WS → infinite reconnect.
+# Cursor / Anysphere — FakeIP via vpn-domains merge + route role=cursor (TCP Reality).
+# Chat/agent = HTTP/2 streams on api5/agent.* — HY2 UDP on Rostelecom → reconnect loop.
+
+# Apex
 cursor.com
 cursor.sh
 cursorapi.com
+cursor-cdn.com
 anysphere.co
 workos.com
+cursorvm.com
+
+# Agent API (api5 = primary chat/agent; api2 legacy)
+api2.cursor.sh
+api3.cursor.sh
+api4.cursor.sh
+api5.cursor.sh
+agent.api5.cursor.sh
+agentn.api5.cursor.sh
+agent.us.api5.cursor.sh
+agentn.us.api5.cursor.sh
+agent.global.api5.cursor.sh
+agentn.global.api5.cursor.sh
+
+# Auth (Rostelecom poisons authenticator → 8.x blackhole)
+authenticator.cursor.sh
+authenticate.cursor.sh
+authentication.cursor.sh
+prod.authentication.cursor.sh
+# Sign-in (from 2025-09-30): must hit Reality, not HY2 via x.ai suffix
+accounts.x.ai
+accounts.spacex.ai
+
+# Codebase / indexing
+repo.cursor.sh
+repo42.cursor.sh
+adminportal42.cursor.sh
+
+# GCP proxy (sync)
+gcpp.cursor.sh
+us-asia.gcpp.cursor.sh
+us-eu.gcpp.cursor.sh
+us-only.gcpp.cursor.sh
+
+# Web / marketplace / telemetry / updates
+marketplace.cursor.com
+marketplace.cursorapi.com
+docs.cursor.com
+status.cursor.com
+stats.cursor.sh
+downloads.cursor.com
+
+# Direct model API except Anthropic: Claude is pinned to own HY2 in claude-domains.txt.
+api.openai.com
+generativelanguage.googleapis.com

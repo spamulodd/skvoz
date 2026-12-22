@@ -1,3 +1,15 @@
 # User VPN domains (quick-add). Merged with vpn-domains.txt.
 # Add via UI, or: rvpnctl add-domain example.com
 # One domain per line. Comments start with #.
+old.yummyani.me
+hitmos.me
+hoplite.sh
+pionex.com
+pionex.cc
+pionexapp.com
+pioneerex.org
+pionex.ai
+bituniverse.org
+wikia.nocookie.net
+tsunami.cash
+tsunami.kg

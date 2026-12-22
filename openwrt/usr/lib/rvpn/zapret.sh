@@ -5,11 +5,32 @@
 . /usr/lib/rvpn/zapret-strat.sh
 
 NFQWS_BIN=/opt/rvpn/nfqws
+NFQWS2_BIN=/opt/rvpn/nfqws2
+NFQWS2_DIR=/opt/rvpn/zapret2
 NFQWS_ALT=/usr/bin/nfqws
 ZAP_DIR=/opt/rvpn
 ZAP_PID=$RVPN_NFQ_RUN/nfqws.pid
 
+zapret_v2_ready() {
+	[ -x "$NFQWS2_BIN" ] && \
+		[ -f "$NFQWS2_DIR/lua/blobs.lua" ] && \
+		[ -f "$NFQWS2_DIR/lua/zapret-lib.lua" ] && \
+		[ -f "$NFQWS2_DIR/lua/zapret-antidpi.lua" ]
+}
+
+zapret_use_v2() {
+	eng=$(uci_get zapret_engine)
+	case "$eng" in
+	v1|legacy|0) return 1 ;;
+	esac
+	zapret_v2_ready
+}
+
 zapret_bin() {
+	if zapret_use_v2; then
+		echo "$NFQWS2_BIN"
+		return 0
+	fi
 	if [ -x "$NFQWS_BIN" ]; then
 		echo "$NFQWS_BIN"
 	elif [ -x "$NFQWS_ALT" ]; then
@@ -36,25 +57,56 @@ zapret_ensure_bin() {
 	return 1
 }
 
-# Kill only Skvoz nfqws (pidfile and /opt/rvpn/nfqws) — never killall.
+nfqws_pid_is_ours() {
+	p=$1
+	case "$p" in ''|*[!0-9]*) return 1 ;; esac
+	[ -r "/proc/$p/cmdline" ] || return 1
+	first=$(tr '\0' '\n' <"/proc/$p/cmdline" 2>/dev/null | head -1)
+	case "$first" in
+	/opt/rvpn/nfqws2|/opt/rvpn/nfqws|/usr/bin/nfqws|/usr/share/rvpn/bin/nfqws) return 0 ;;
+	esac
+	return 1
+}
+
+# Kill only validated Skvoz nfqws/nfqws2 processes — never trust a reused pidfile PID.
 zapret_kill_ours() {
+	killed=0
 	if [ -f "$ZAP_PID" ]; then
-		kill "$(cat "$ZAP_PID")" 2>/dev/null || true
+		p=$(cat "$ZAP_PID" 2>/dev/null)
+		if nfqws_pid_is_ours "$p"; then
+			kill "$p" 2>/dev/null || true
+			killed=1
+		fi
 		rm -f "$ZAP_PID"
 	fi
 	pids=$(pgrep -f '^/opt/rvpn/nfqws' 2>/dev/null || true)
 	for p in $pids; do
-		kill "$p" 2>/dev/null || true
+		if nfqws_pid_is_ours "$p"; then
+			kill "$p" 2>/dev/null || true
+			killed=1
+		fi
 	done
+	if [ "$killed" = "1" ]; then
+		i=0
+		while [ "$i" -lt 2 ] && pgrep -f '^/opt/rvpn/nfqws' >/dev/null 2>&1; do
+			sleep 1
+			i=$((i + 1))
+		done
+		for p in $(pgrep -f '^/opt/rvpn/nfqws' 2>/dev/null || true); do
+			nfqws_pid_is_ours "$p" && kill -9 "$p" 2>/dev/null || true
+		done
+	fi
 }
 
 zapret_running() {
-	if [ -f "$ZAP_PID" ] && kill -0 "$(cat "$ZAP_PID" 2>/dev/null)" 2>/dev/null; then
-		return 0
+	if [ -f "$ZAP_PID" ]; then
+		p=$(cat "$ZAP_PID" 2>/dev/null)
+		nfqws_pid_is_ours "$p" && return 0
 	fi
 	# legacy pid path (pre RVPN_NFQ_RUN)
-	if [ -f "$RVPN_RUN/nfqws.pid" ] && kill -0 "$(cat "$RVPN_RUN/nfqws.pid" 2>/dev/null)" 2>/dev/null; then
-		return 0
+	if [ -f "$RVPN_RUN/nfqws.pid" ]; then
+		p=$(cat "$RVPN_RUN/nfqws.pid" 2>/dev/null)
+		nfqws_pid_is_ours "$p" && return 0
 	fi
 	pgrep -f '^/opt/rvpn/nfqws' >/dev/null 2>&1
 }
@@ -73,27 +125,39 @@ zapret_start() {
 
 	id=$(zapret_strat_id)
 	hl=$(zapret_hostlist_build)
-	zapret_strat_resolve_args "$id" "$hl" || {
-		log "ERROR: cannot resolve strategy $id — fallback ALT11 inline"
-		# minimal fallback matching general_alt11
-		fake_dir=/usr/share/rvpn/fake
-		printf '%s\n' \
-			"--filter-tcp=80,443" \
-			"--hostlist=$hl" \
-			"--dpi-desync=fake,multisplit" \
-			"--dpi-desync-split-seqovl=664" \
-			"--dpi-desync-split-pos=1" \
-			"--dpi-desync-fooling=ts" \
-			"--dpi-desync-repeats=8" \
-			>"$ZAP_STRAT_ARGS"
-		[ -f "$fake_dir/stun.bin" ] && \
-			echo "--dpi-desync-fake-tls=$fake_dir/stun.bin" >>"$ZAP_STRAT_ARGS"
-		[ -f "$fake_dir/tls_clienthello_max_ru.bin" ] && {
-			echo "--dpi-desync-fake-tls=$fake_dir/tls_clienthello_max_ru.bin" >>"$ZAP_STRAT_ARGS"
-			echo "--dpi-desync-fake-http=$fake_dir/tls_clienthello_max_ru.bin" >>"$ZAP_STRAT_ARGS"
-			echo "--dpi-desync-split-seqovl-pattern=$fake_dir/tls_clienthello_max_ru.bin" >>"$ZAP_STRAT_ARGS"
+	use_v2=0
+	[ "$b" = "$NFQWS2_BIN" ] && use_v2=1
+	if [ "$use_v2" = "1" ]; then
+		zapret_strat_resolve_v2_args "$id" "$hl" || {
+			log "WARN: zapret2 profile failed — falling back to nfqws v1"
+			use_v2=0
+			b=$NFQWS_BIN
+			[ -x "$b" ] || return 1
 		}
-	}
+	fi
+	if [ "$use_v2" != "1" ]; then
+		zapret_strat_resolve_args "$id" "$hl" || {
+			log "ERROR: cannot resolve strategy $id — fallback ALT11 inline"
+			# minimal fallback matching general_alt11
+			fake_dir=/usr/share/rvpn/fake
+			printf '%s\n' \
+				"--filter-tcp=80,443" \
+				"--hostlist=$hl" \
+				"--dpi-desync=fake,multisplit" \
+				"--dpi-desync-split-seqovl=664" \
+				"--dpi-desync-split-pos=1" \
+				"--dpi-desync-fooling=ts" \
+				"--dpi-desync-repeats=8" \
+				>"$ZAP_STRAT_ARGS"
+			[ -f "$fake_dir/stun.bin" ] && \
+				echo "--dpi-desync-fake-tls=$fake_dir/stun.bin" >>"$ZAP_STRAT_ARGS"
+			[ -f "$fake_dir/tls_clienthello_max_ru.bin" ] && {
+				echo "--dpi-desync-fake-tls=$fake_dir/tls_clienthello_max_ru.bin" >>"$ZAP_STRAT_ARGS"
+				echo "--dpi-desync-fake-http=$fake_dir/tls_clienthello_max_ru.bin" >>"$ZAP_STRAT_ARGS"
+				echo "--dpi-desync-split-seqovl-pattern=$fake_dir/tls_clienthello_max_ru.bin" >>"$ZAP_STRAT_ARGS"
+			}
+		}
+	fi
 
 	zapret_kill_ours
 	sleep 1
@@ -108,14 +172,21 @@ zapret_start() {
 		set -- "$@" "$a"
 	done <"$ZAP_STRAT_ARGS"
 
-	"$b" "$@" >/tmp/rvpn/nfqws.log 2>&1
+	# nfqws/nfqws2 daemonizes itself. Close service/reload locks before exec or its
+	# child keeps rc.common FD 1000 forever and every later restart blocks.
+	/bin/sh -c 'exec 8>&- 1000>&-; exec "$@"' sh "$b" "$@" \
+		>/tmp/rvpn/nfqws.log 2>&1
 
 	sleep 2
 	if zapret_running; then
-		log "nfqws started qnum=$qnum strategy=$id"
+		if [ "$use_v2" = "1" ]; then
+			log "nfqws2 (zapret2) started qnum=$qnum strategy=$id"
+		else
+			log "nfqws started qnum=$qnum strategy=$id"
+		fi
 		return 0
 	fi
-	log "ERROR: nfqws failed strategy=$id"
+	log "ERROR: nfqws failed strategy=$id engine=$([ "$use_v2" = "1" ] && echo v2 || echo v1)"
 	tail -30 /tmp/rvpn/nfqws.log >>"$RVPN_LOG" 2>/dev/null
 	return 1
 }
