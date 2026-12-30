@@ -54,6 +54,10 @@ bulk_wg_discord_udp_enabled() {
 	[ "$(uci_get bulk_wg_discord_udp)" != "0" ]
 }
 
+bulk_wg_ubisoft_udp_enabled() {
+	[ "$(uci_get bulk_wg_ubisoft_udp)" != "0" ]
+}
+
 bulk_wg_handshake_age() {
 	ifc=$(bulk_wg_iface)
 	command -v wg >/dev/null 2>&1 || { echo 99999; return 1; }
@@ -83,6 +87,24 @@ bulk_wg_cidr_elements() {
 		/^[[:space:]]*#/ { next }
 		/^[[:space:]]*$/ { next }
 		{
+			gsub(/[[:space:]]/, "")
+			if ($0 ~ /^[0-9]{1,3}(\.[0-9]{1,3}){3}\/[0-9]{1,2}$/) {
+				if (n++) printf ", "
+				printf "%s", $0
+			}
+		}
+	' "$BULK_WG_CIDR"
+}
+
+bulk_wg_tg_cidr_elements() {
+	[ -f "$BULK_WG_CIDR" ] || return 0
+	awk '
+		BEGIN { insec = 0 }
+		/^# --- / { insec = (index($0, "Telegram") > 0) ? 1 : 0; next }
+		/^[[:space:]]*#/ { next }
+		/^[[:space:]]*$/ { next }
+		{
+			if (!insec) next
 			gsub(/[[:space:]]/, "")
 			if ($0 ~ /^[0-9]{1,3}(\.[0-9]{1,3}){3}\/[0-9]{1,2}$/) {
 				if (n++) printf ", "
@@ -174,16 +196,37 @@ bulk_wg_apply() {
 		return 1
 	}
 
+	tg_set_block=""
+	tg_mark_rule=""
 	mark_rule="iifname \"br-lan\" ip daddr @bulk_cidr meta mark set $mark"
 	if command -v fast_alive >/dev/null 2>&1 && fast_alive; then
-		# TCP Google/Telegram goes through zero-copy rvpn-fast; keep UDP on kernel WG.
+		# TCP Google/YouTube goes through zero-copy rvpn-fast; keep UDP on kernel WG.
+		# Telegram DC TCP+UDP bypasses rvpn-fast -> sing-box double hop and rides wgfi directly.
 		mark_rule="iifname \"br-lan\" ip daddr @bulk_cidr meta l4proto udp meta mark set $mark"
+		tg_elems=$(bulk_wg_tg_cidr_elements)
+		if [ -n "$tg_elems" ]; then
+			tg_set_block="
+	set tg_cidr {
+		type ipv4_addr
+		flags interval
+		auto-merge
+		elements = { $tg_elems }
+	}"
+			tg_mark_rule="		iifname \"br-lan\" ip daddr @tg_cidr meta mark set $mark"
+		fi
 	fi
 	discord_udp_rule=""
 	if bulk_wg_discord_udp_enabled && [ -n "${DISCORD_VOICE_UDP_NFT:-}" ]; then
 		# Route Discord voice/Go Live UDP over native kernel WG (no TCP HoL blocking
 		# or sing-box TPROXY jitter on MT7621); falls back to sing-box on bulk_wg_flush.
 		discord_udp_rule="		iifname \"br-lan\" meta l4proto udp udp dport $DISCORD_VOICE_UDP_NFT meta mark set $mark"
+	fi
+	ubisoft_udp_rule=""
+	if bulk_wg_ubisoft_udp_enabled; then
+		# Route Ubisoft Storm STUN/AWS relays + Far Cry 5 P2P UDP over kernel WG
+		# (bypasses ISP drops on AWS eu-central-1 UDP relays and keeps single exit IP).
+		ubisoft_udp_rule="		iifname \"br-lan\" meta l4proto udp udp dport { 6570, 11000-11005, 12000 } meta mark set $mark
+		iifname \"br-lan\" meta l4proto udp udp sport 9000 ip daddr != { 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 224.0.0.0/4 } meta mark set $mark"
 	fi
 
 	bypass_elems=""
@@ -214,12 +257,14 @@ table inet rvpn_bulk {
 		flags interval
 		auto-merge
 		elements = { $elems }
-	}
+	}$tg_set_block
 	chain prerouting {
 		type filter hook prerouting priority -160; policy accept;$bypass_rule
 		iifname "br-lan" ip daddr $fake return
 		$mark_rule
+$tg_mark_rule
 $discord_udp_rule
+$ubisoft_udp_rule
 	}
 	chain forward {
 		type filter hook forward priority -5; policy accept;

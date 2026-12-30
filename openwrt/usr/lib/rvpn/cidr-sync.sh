@@ -118,7 +118,9 @@ cidr_sync_build() {
 		cat "$work/as13414.v4"
 		echo "# --- Discord voice / RTC (AS49544 i3D; CF edge stays on domains) ---"
 		echo "66.22.216.0/23"
-		grep -vx '66.22.216.0/23' "$work/as49544.v4"
+		# Exclude Ubisoft Entertainment prefixes announced via AS49544 (i3D.net)
+		# so Ubisoft Connect / Rendez-Vous match P2P home WAN IP.
+		grep -vxE '66\.22\.216\.0/23|103\.159\.122\.0/23|130\.254\.64\.0/19|185\.38\.20\.0/22|194\.2\.155\.0/24|194\.169\.249\.0/24|195\.22\.144\.0/23|202\.59\.232\.0/23|203\.132\.16\.0/20|212\.104\.192\.0/20|216\.98\.48\.0/20' "$work/as49544.v4"
 		# Weekly rebuild must not drop pinned Zoom ranges.
 		if [ -f "$RVPN_CIDR" ]; then
 			awk '

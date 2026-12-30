@@ -111,7 +111,9 @@ EOF
 	# RU voice region is observed in Discord ICE but may be absent from the
 	# current AS49544 aggregate. Keep it explicit and avoid duplication.
 	echo "66.22.216.0/23"
-	[ -f "$WORK/as49544.v4" ] && grep -vx '66.22.216.0/23' "$WORK/as49544.v4"
+	# Exclude Ubisoft Entertainment prefixes announced via AS49544 (i3D.net)
+	# so Ubisoft Connect / Rendez-Vous match P2P home WAN IP.
+	[ -f "$WORK/as49544.v4" ] && grep -vxE '66\.22\.216\.0/23|103\.159\.122\.0/23|130\.254\.64\.0/19|185\.38\.20\.0/22|194\.2\.155\.0/24|194\.169\.249\.0/24|195\.22\.144\.0/23|202\.59\.232\.0/23|203\.132\.16\.0/20|212\.104\.192\.0/20|216\.98\.48\.0/20' "$WORK/as49544.v4"
 } >"$OUT"
 
 count=$(grep -E '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+/[0-9]+$' "$OUT" | wc -l | tr -d ' ')

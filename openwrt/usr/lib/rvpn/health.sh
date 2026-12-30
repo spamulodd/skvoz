@@ -13,8 +13,8 @@ health_preflight() {
 	fi
 	# At boot PPPoE carrier appears before the IPv4 default route. Wait here
 	# instead of starting sing-box into a no-route retry storm.
-	if ! wan_wait_ready 30; then
-		log "ERROR: WAN/default route down after 30s — abort start"
+	if ! wan_wait_ready 30 && ! wan_wait_ready 60; then
+		log "ERROR: WAN/default route down after 90s — abort start"
 		return 1
 	fi
 	return 0
@@ -107,7 +107,7 @@ health_load_sample() {
 	fi
 	chmod 600 "$RVPN_LOAD_LOG" 2>/dev/null || true
 	# Cap tmpfs logs (>200 KiB) so long uptime never fills RAM.
-	for _lf in "$RVPN_LOG" "$RVPN_RUN/sing-box.log"; do
+	for _lf in "$RVPN_LOG" "$RVPN_RUN/sing-box.log" "$RVPN_RUN/rvpn-fast.log"; do
 		[ -f "$_lf" ] || continue
 		_sz=$(wc -c <"$_lf" 2>/dev/null | tr -d ' ')
 		case "$_sz" in ''|*[!0-9]*) _sz=0 ;; esac
@@ -115,16 +115,34 @@ health_load_sample() {
 			tail -n 1000 "$_lf" >"$_lf.tmp.$$" 2>/dev/null && mv -f "$_lf.tmp.$$" "$_lf"
 		fi
 	done
+	health_watchdog_guard 2>/dev/null || true
 }
 
-# Install OpenWrt cron lines (load hourly + sub hourly tick + CIDR weekly).
+health_watchdog_guard() {
+	[ "$(uci_get vpn_enabled)" = "1" ] || return 0
+	rvpn_failsafe_hold_active && return 0
+	if wan_ok && ! sb_alive; then
+		log "CRON: rvpn down with WAN up — starting service"
+		rvpn_with_lock_timeout 10 /etc/init.d/rvpn start >/dev/null 2>&1 || true
+		return 0
+	fi
+	# shellcheck source=/dev/null
+	command -v watchdog_pid_is_ours >/dev/null 2>&1 || . /usr/lib/rvpn/watchdog.sh
+	_wpid=$(cat "${RVPN_WD_PID:-$RVPN_RUN/watchdog.pid}" 2>/dev/null || true)
+	if ! watchdog_pid_is_ours "$_wpid"; then
+		log "CRON: watchdog dead — restarting"
+		watchdog_start >/dev/null 2>&1 || true
+	fi
+}
+
+# Install OpenWrt cron lines (load hourly + sub hourly tick + CIDR weekly + watchdog guard).
 # Restart cron only if crontab content changed.
 health_cron_install() {
 	mkdir -p /etc/crontabs "$RVPN_RUN"
 	cronf=/etc/crontabs/root
 	[ -f "$cronf" ] || touch "$cronf"
 	tmp=$RVPN_RUN/crontab.root.$$
-	grep -vE 'skvoz-load|skvoz-cidr|skvoz-sub|skvoz-adblock|skvoz-pool|health_load_sample|cidr_sync_run|sub_cron_tick|adblock_cron_tick|pool_degraded_tick' "$cronf" >"$tmp" 2>/dev/null || : >"$tmp"
+	grep -vE 'skvoz-load|skvoz-cidr|skvoz-sub|skvoz-adblock|skvoz-pool|skvoz-wdguard|health_load_sample|cidr_sync_run|sub_cron_tick|adblock_cron_tick|pool_degraded_tick|health_watchdog_guard' "$cronf" >"$tmp" 2>/dev/null || : >"$tmp"
 	echo '7 * * * * /bin/sh -c ". /usr/lib/rvpn/common.sh; . /usr/lib/rvpn/health.sh; health_load_sample" # skvoz-load' >>"$tmp"
 	# Subscription refresh tick (honours each sub's refresh_hours / Profile-Update-Interval)
 	echo '23 * * * * /bin/sh -c ". /usr/lib/rvpn/sub.sh; sub_cron_tick" # skvoz-sub' >>"$tmp"
@@ -134,6 +152,8 @@ health_cron_install() {
 	echo '17 4 * * 0 /bin/sh -c ". /usr/lib/rvpn/cidr-sync.sh; cidr_sync_run" # skvoz-cidr' >>"$tmp"
 	# Pool health: if VPN on and node delay 0 / degraded — probe+optimize
 	echo '11 */3 * * * /bin/sh -c ". /usr/lib/rvpn/node-pool.sh; pool_degraded_tick" # skvoz-pool' >>"$tmp"
+	# Guard watchdog daemon every 5 minutes
+	echo '*/5 * * * * /bin/sh -c ". /usr/lib/rvpn/common.sh; . /usr/lib/rvpn/health.sh; health_watchdog_guard" # skvoz-wdguard' >>"$tmp"
 	if cmp -s "$tmp" "$cronf" 2>/dev/null; then
 		rm -f "$tmp"
 		return 0

@@ -114,9 +114,19 @@ start_service() {
 		log "CRITICAL: FakeIP orphan after start — heal"
 		dns_heal_orphan
 	fi
-	# Real resolve probe — catch "sb alive but DNS dead"
-	if ! dns_lan_resolve_ok; then
-		log "CRITICAL: DNS resolve failed after start — fail-open + hold"
+	# Real resolve probe — catch "sb alive but DNS dead" (retry up to 20s while dnsmasq loads adblock)
+	dns_ok=0
+	_di=0
+	while [ "$_di" -lt 10 ]; do
+		if dns_lan_resolve_ok; then
+			dns_ok=1
+			break
+		fi
+		_di=$((_di + 1))
+		sleep 2
+	done
+	if [ "$dns_ok" != "1" ]; then
+		log "CRITICAL: DNS resolve failed after start (10 retries) — fail-open + hold"
 		rvpn_runtime_failopen
 		rvpn_failsafe_hold_set soft
 		echo failsafe_hold >"$RVPN_STATE"

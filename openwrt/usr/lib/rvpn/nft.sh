@@ -440,6 +440,7 @@ $set_block
 	chain prerouting {
 		type filter hook prerouting priority mangle; policy accept;$bypass_rule
 		meta mark $bmark return
+		iifname "br-lan" meta l4proto udp udp dport 53 return
 		iifname "br-lan" ip daddr $fake meta l4proto udp tproxy ip to :$port meta mark set 0x1
 		iifname "br-lan" meta l4proto udp udp dport $DISCORD_VOICE_UDP_NFT tproxy ip to :$port meta mark set 0x1
 		iifname "br-lan" meta l4proto udp udp dport $PHOTON_UDP_NFT tproxy ip to :$port meta mark set 0x1
@@ -458,6 +459,7 @@ $set_block
 	chain prerouting {
 		type nat hook prerouting priority dstnat; policy accept;$bypass_rule
 		meta mark $bmark return
+		iifname "br-lan" meta l4proto tcp tcp dport 53 return
 		iifname "br-lan" ip daddr $fake meta l4proto tcp redirect to :$tcp_redir_port
 		iifname "br-lan" meta l4proto tcp tcp dport $VIBER_TCP_NFT redirect to :$redir_port
 $cidr_tcp_nat

@@ -127,6 +127,39 @@ health)
 	json_hdr
 	ui_health_detail_json
 	;;
+services)
+	require_auth
+	. /usr/lib/rvpn/health.sh
+	. /usr/lib/rvpn/ui-api.sh
+	json_hdr
+	ui_services_json
+	;;
+svc-restart)
+	require_auth
+	. /usr/lib/rvpn/ui-api.sh
+	svc=$(get_arg svc)
+	json_hdr
+	case "$svc" in
+	dns|singbox|fast|bulkwg|zapret|adblock|watchdog|nft|wifi|all|reboot) ;;
+	*)
+		echo '{"ok":0,"error":"bad_service"}'
+		exit 0
+		;;
+	esac
+	case "$svc" in
+	all|wifi|reboot)
+		ui_service_restart "$svc"
+		;;
+	*)
+		if ! rvpn_with_lock_timeout 15 /bin/sh -c "
+			. /usr/lib/rvpn/ui-api.sh
+			ui_service_restart '$svc'
+		" 2>>"$RVPN_LOG"; then
+			echo '{"ok":0,"error":"busy_or_failed"}'
+		fi
+		;;
+	esac
+	;;
 matrix)
 	require_auth
 	. /usr/lib/rvpn/ui-api.sh

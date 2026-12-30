@@ -8,6 +8,7 @@ RVPN_FAST_SOURCED=1
 FAST_BIN=/opt/rvpn/rvpn-fast-client
 FAST_KEY=/etc/rvpn/fast.key
 FAST_PID=$RVPN_RUN/rvpn-fast.pid
+FAST_VPS_DOWN=$RVPN_RUN/fast.vps_down
 FAST_DOMAINS=$RVPN_RUN/fast-delegate-domains.txt
 FAST_CIDRS=$RVPN_RUN/fast-delegate-cidrs.txt
 
@@ -31,6 +32,21 @@ fast_enabled() {
 	srv=$(uci_get fast_server)
 	[ -n "$srv" ] || return 1
 	return 0
+}
+
+# Check TCP/TLS reachability of the remote rvpn-fast VPS port.
+# Returns 0 if reachable (even on TLS/HTTP error), 1 if refused/timeout/unresolvable.
+fast_vps_probe() {
+	srv=$(uci_get fast_server)
+	[ -n "$srv" ] || return 1
+	port=$(uci_get fast_port)
+	valid_port "$port" || port=2083
+	curl -k -s -o /dev/null --connect-timeout 2 --max-time 3 "https://${srv}:${port}/" 2>/dev/null
+	rc=$?
+	case "$rc" in
+	6|7|28) return 1 ;;
+	*) return 0 ;;
+	esac
 }
 
 fast_pid_is_ours() {
@@ -99,7 +115,13 @@ fast_build_delegate_lists() {
 		v9.tiktokcdn-eu.com \
 		v9.tiktokcdn-us.com \
 		ecdnx.com \
-		copilot.microsoft.com >>"$dtmp"
+		copilot.microsoft.com \
+		telegram.org \
+		t.me \
+		telesco.pe \
+		tdesktop.com \
+		tg.dev \
+		telegram.me >>"$dtmp"
 	awk 'NF && !seen[$0]++' "$dtmp" >"$FAST_DOMAINS"
 	rm -f "$dtmp"
 
@@ -108,7 +130,7 @@ fast_build_delegate_lists() {
 	if [ -f "$RVPN_RULES/vpn-cidr.txt" ]; then
 		awk '
 			BEGIN { insec = 0 }
-			/^# --- / { insec = (index($0, "Discord") > 0) ? 1 : 0; next }
+			/^# --- / { insec = (index($0, "Discord") > 0 || index($0, "Telegram") > 0) ? 1 : 0; next }
 			/^[[:space:]]*#/ { next }
 			/^[[:space:]]*$/ { next }
 			{
@@ -153,6 +175,7 @@ fast_start() {
 	while [ "$i" -lt 6 ]; do
 		sleep 1
 		if fast_alive; then
+			rm -f "$FAST_VPS_DOWN"
 			log "rvpn-fast started :$lport -> $srv (sni=$sni)"
 			return 0
 		fi

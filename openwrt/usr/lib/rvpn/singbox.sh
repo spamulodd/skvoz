@@ -616,6 +616,23 @@ sb_generate() {
 	# Discord/Twitch domain rules above already pin their own outbound.
 	fakeip_fallback_rule="{\"ip_cidr\": [\"$fake_fast_j\"], \"outbound\": \"rvpn-urltest\", \"udp_timeout\": \"5m\"},"
 
+	lan_ip=$(uci -q get network.lan.ipaddr 2>/dev/null | cut -d/ -f1 | awk '{print $1}')
+	lan_socks_in=""
+	lan_socks_rule=""
+	case "$lan_ip" in
+	[0-9]*.[0-9]*.[0-9]*.[0-9]*)
+		lan_ip_j=$(json_escape "$lan_ip")
+		lan_socks_in=",
+    {
+      \"type\": \"mixed\",
+      \"tag\": \"lan-socks-in\",
+      \"listen\": \"$lan_ip_j\",
+      \"listen_port\": 10809
+    }"
+		lan_socks_rule='{"inbound": ["lan-socks-in"], "outbound": "rvpn-urltest", "udp_timeout": "5m"},'
+		;;
+	esac
+
 	umask 077
 	cat >"$RVPN_SB_JSON" <<EOF
 {
@@ -679,7 +696,7 @@ sb_generate() {
       "tag": "dns-in",
       "listen": "$listen_j",
       "listen_port": 53
-    }
+    }$lan_socks_in
   ],
   "outbounds": $obs,
   "route": {
@@ -687,6 +704,7 @@ sb_generate() {
     "default_domain_resolver": "local",
     "rules": [
       {"inbound": ["dns-in"], "action": "hijack-dns"},
+      $lan_socks_rule
       $early_ip_rule
       $discord_ip_rule
       $discord_voice_rule

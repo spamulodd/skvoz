@@ -102,7 +102,21 @@ textarea { resize: vertical; min-height: 8rem; }
 .list-toolbar input, .list-toolbar select { margin: 0; }
 .list-meta { color: var(--text-muted); font-size: 0.85rem; }
 .list-scroll { display: flex; flex-wrap: wrap; gap: 0.45rem; max-height: 280px; overflow: auto; padding: 0.75rem; background: var(--bg); border-radius: 0.75rem; margin-bottom: 1rem; }
-@media (max-width: 800px) { .chart-grid { grid-template-columns: 1fr; } }
+.svc-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 0.75rem; margin: 0.75rem 0 1rem; }
+.svc-card { background: var(--surface); border: 1px solid var(--border); border-radius: 0.75rem; padding: 0.75rem 0.9rem; display: flex; flex-direction: column; gap: 0.35rem; }
+.svc-head { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; }
+.svc-title { display: flex; align-items: center; gap: 0.45rem; font-weight: 600; font-size: 0.9rem; }
+.svc-detail { font-size: 0.8rem; color: var(--text-muted); word-break: break-word; min-height: 1.1rem; }
+.svc-dot { width: 9px; height: 9px; border-radius: 50%; flex-shrink: 0; }
+.dot-ok { background: #16a34a; box-shadow: 0 0 0 2px rgba(22,163,74,0.18); }
+.dot-warn { background: #d97706; box-shadow: 0 0 0 2px rgba(217,119,6,0.2); }
+.dot-down { background: #dc2626; box-shadow: 0 0 0 2px rgba(220,38,38,0.2); }
+.dot-off { background: #9ca3af; }
+.svc-btn { padding: 0.2rem 0.5rem; font-size: 0.8rem; line-height: 1.1; border-radius: 0.45rem; min-width: 28px; }
+.sys-pills { display: flex; flex-wrap: wrap; gap: 0.5rem; margin: 0.5rem 0 0.75rem; font-size: 0.8rem; }
+.sys-pill { background: var(--bg); border: 1px solid var(--border); padding: 0.25rem 0.6rem; border-radius: 999px; }
+.events-box { font-family: monospace; font-size: 0.78rem; background: var(--ink); color: #d1fae5; padding: 0.75rem; border-radius: 0.6rem; max-height: 170px; overflow-y: auto; white-space: pre-wrap; word-break: break-word; margin: 0.5rem 0 1.25rem; }
+@media (max-width: 800px) { .chart-grid { grid-template-columns: 1fr; } .svc-grid { grid-template-columns: 1fr; } }
 
 .toast { position: fixed; bottom: 2rem; right: 2rem; background: var(--ink); color: white; padding: 1rem 1.5rem; border-radius: 0.5rem; transition: opacity 0.3s, transform 0.3s; opacity: 0; transform: translateY(20px); pointer-events: none; z-index: 1000; box-shadow: 0 4px 12px rgba(0,0,0,0.2); }
 .toast.show { opacity: 1; transform: translateY(0); }
@@ -257,9 +271,31 @@ textarea { resize: vertical; min-height: 8rem; }
           </div>
         </div>
         <div class="flex-col" id="dash-status" style="margin-bottom: 1.25rem;">Загрузка...</div>
+        <div id="dash-monitor" style="margin-bottom: 1.5rem;">
+          <div class="log-toolbar">
+            <h3 style="margin:0;">Мониторинг и защита систем</h3>
+            <div class="flex" style="gap:0.65rem; align-items:center; flex-wrap:wrap;">
+              <label style="display:inline-flex;align-items:center;gap:0.35rem;font-size:0.82rem;color:var(--text-muted);cursor:pointer;margin:0;">
+                <input type="checkbox" id="svc-auto" checked onchange="toggleSvcAuto()" style="width:auto;margin:0;"> Авто (10с)
+              </label>
+              <span id="svc-live-badge" class="live-badge"><span class="live-dot"></span>LIVE</span>
+              <button class="outline btn-sm" onclick="refreshServices()">Обновить</button>
+            </div>
+          </div>
+          <div id="sys-pills" class="sys-pills"></div>
+          <div id="svc-grid" class="svc-grid"></div>
+          <div class="flex" style="flex-wrap:wrap; gap:0.5rem; margin-bottom:0.85rem;">
+            <button onclick="restartService('all', this)" class="btn-sm">↻ Перезапустить всё (Skvoz)</button>
+            <button onclick="restartService('nft', this)" class="outline btn-sm">↻ Переприменить nft</button>
+            <button onclick="doFailsafe('soft')" class="outline btn-sm">⚡ Сброс DNS/nft</button>
+            <button onclick="restartService('reboot', this)" class="outline btn-sm" style="color:var(--error);border-color:var(--error);">⏻ Перезагрузить роутер</button>
+          </div>
+          <div style="font-size:0.82rem;font-weight:600;color:var(--text-muted);">События авто-защиты и watchdog</div>
+          <pre id="svc-events" class="events-box">Загрузка событий...</pre>
+        </div>
         <div class="chips" style="margin-bottom: 1.5rem;">
           <span class="chip">Discord и Cursor — одна Reality-нода, без перебора</span>
-          <span class="chip">YouTube — напрямую, zapret</span>
+          <span class="chip">YouTube — VPN (rvpn-fast IPv4)</span>
           <span class="chip">Telegram, Zoom, Viber — VPN</span>
           <span class="chip">Claude — свой HY2, постоянный IP</span>
           <span class="chip">Ubisoft — напрямую, вместе с капчей</span>
@@ -961,7 +997,8 @@ function switchTab(tab) {
     clearTimeout(logLive.timer);
     logLive.timer = null;
   }
-  if (tab === 'status') refreshDashStatus();
+  if (tab !== 'status') stopSvcTimer();
+  if (tab === 'status') { refreshDashStatus(); startSvcTimer(); }
   if (tab === 'vpn') { loadDashVps(); fetchSubs(); loadPoolUI(); }
   if (tab === 'lists') { loadCategories('dash-categories'); loadListEditor(); }
   if (tab === 'zapret') loadZapretStrats('dash-zapret-strat');
@@ -975,7 +1012,7 @@ function initDashboard() {
   Promise.all([
     refreshDashStatus().catch(() => {}),
     loadDashVps().catch(() => {})
-  ]);
+  ]).then(() => startSvcTimer());
 }
 
 async function refreshDashStatus() {
@@ -1022,8 +1059,113 @@ async function refreshDashStatus() {
     updateToggleBtn(document.getElementById('btn-layer-zapret'), 'Zapret', zapOn);
     updateToggleBtn(document.getElementById('btn-layer-adblock'), 'Adblock', adbOn);
     drawLoadCharts().catch(() => {});
+    refreshServices().catch(() => {});
   } catch (e) {
     document.getElementById('dash-status').innerHTML = 'Ошибка загрузки статуса';
+  }
+}
+
+let svcTimer = null;
+let svcBusy = false;
+
+function startSvcTimer() {
+  stopSvcTimer();
+  const cb = document.getElementById('svc-auto');
+  if (!cb || !cb.checked || currentTab !== 'status') return;
+  svcTimer = setInterval(() => {
+    if (currentTab !== 'status') { stopSvcTimer(); return; }
+    const c = document.getElementById('svc-auto');
+    if (c && c.checked) refreshServices().catch(() => {});
+  }, 10000);
+}
+
+function stopSvcTimer() {
+  if (svcTimer) { clearInterval(svcTimer); svcTimer = null; }
+}
+
+function toggleSvcAuto() {
+  const cb = document.getElementById('svc-auto');
+  if (cb && cb.checked) { refreshServices().catch(() => {}); startSvcTimer(); }
+  else stopSvcTimer();
+}
+
+function escHtml(s) {
+  return String(s == null ? '' : s)
+    .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+}
+
+async function refreshServices() {
+  if (svcBusy) return;
+  svcBusy = true;
+  const badge = document.getElementById('svc-live-badge');
+  try {
+    const j = await apiJson('services');
+    const grid = document.getElementById('svc-grid');
+    const pills = document.getElementById('sys-pills');
+    const evBox = document.getElementById('svc-events');
+    if (j.sys && pills) {
+      const s = j.sys;
+      pills.innerHTML =
+        `<span class="sys-pill">Аптайм: <strong>${escHtml(s.uptime || '—')}</strong></span>` +
+        `<span class="sys-pill">Load: <strong>${escHtml(s.load || '—')}</strong></span>` +
+        `<span class="sys-pill">RAM: <strong>${escHtml(s.mem_avail_mb)}/${escHtml(s.mem_total_mb)} МБ</strong></span>` +
+        `<span class="sys-pill">Клиентов: <strong>${escHtml(s.lan_clients)}</strong></span>` +
+        (s.bypass_ips ? `<span class="sys-pill">Напрямую: <strong>${escHtml(s.bypass_ips)}</strong></span>` : '') +
+        (s.last_failopen ? `<span class="sys-pill">Посл. сброс: <strong>${escHtml(s.last_failopen)}</strong></span>` : '');
+    }
+    if (Array.isArray(j.services) && grid) {
+      const stText = { ok: 'жив', warn: 'внимание', down: 'упал', off: 'выкл' };
+      grid.innerHTML = j.services.map(sv => {
+        const cls = ['ok','warn','down','off'].includes(sv.status) ? sv.status : 'off';
+        const btn = sv.restartable == 1
+          ? `<button class="outline svc-btn" title="Перезапустить ${escHtml(sv.name)}" onclick="restartService('${escHtml(sv.id)}', this)">↻</button>`
+          : '';
+        return `<div class="svc-card">
+          <div class="svc-head">
+            <div class="svc-title"><span class="svc-dot dot-${cls}" title="${stText[cls] || cls}"></span>${escHtml(sv.name)}</div>
+            ${btn}
+          </div>
+          <div class="svc-detail">${escHtml(sv.detail || stText[cls] || '')}</div>
+        </div>`;
+      }).join('');
+    }
+    if (evBox) {
+      evBox.textContent = (Array.isArray(j.events) && j.events.length)
+        ? j.events.join('\n')
+        : 'Событий защиты/ошибок пока нет.';
+    }
+    if (badge) {
+      const deg = j.sys && j.sys.degraded == 1;
+      badge.innerHTML = `<span class="live-dot${deg ? ' err' : ''}"></span>${deg ? 'WARN' : 'LIVE'}`;
+    }
+  } catch (e) {
+    if (badge) badge.innerHTML = '<span class="live-dot err"></span>ERR';
+  } finally {
+    svcBusy = false;
+  }
+}
+
+async function restartService(svc, btn) {
+  const confirms = {
+    all: 'Перезапустить все сервисы Skvoz? Связь моргнёт на пару секунд.',
+    wifi: 'Перезагрузить Wi-Fi? Беспроводные устройства переподключатся.',
+    reboot: 'Полностью перезагрузить роутер? Интернет пропадёт примерно на 1 минуту.'
+  };
+  if (confirms[svc] && !confirm(confirms[svc])) return;
+  const old = btn ? btn.textContent : '';
+  if (btn) { btn.disabled = true; btn.textContent = '…'; }
+  try {
+    const j = await apiJson('svc-restart&svc=' + encodeURIComponent(svc));
+    if (j && j.ok == 1) {
+      showToast(svc === 'reboot' ? 'Роутер перезагружается…' : `Перезапуск «${svc}» выполнен`);
+    } else {
+      showToast(`Ошибка перезапуска «${svc}»: ${(j && j.error) || 'fail'}`);
+    }
+  } catch (e) {
+    showToast(`Ошибка запроса перезапуска «${svc}»`);
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = old; }
+    if (svc !== 'reboot') setTimeout(() => { refreshServices().catch(() => {}); }, 2500);
   }
 }
 

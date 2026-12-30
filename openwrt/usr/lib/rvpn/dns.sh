@@ -475,13 +475,17 @@ dns_apply() {
 
 # True when router DNS answers a simple A query (LAN path).
 dns_lan_resolve_ok() {
+	lan_ip=$(uci -q get network.lan.ipaddr 2>/dev/null | cut -d/ -f1)
 	if command -v nslookup >/dev/null 2>&1; then
-		nslookup openwrt.org 127.0.0.1 >/dev/null 2>&1 && return 0
-		nslookup ya.ru 127.0.0.1 >/dev/null 2>&1 && return 0
+		target=${lan_ip:-127.0.0.1}
+		nslookup openwrt.org "$target" >/dev/null 2>&1 && return 0
+		nslookup ya.ru "$target" >/dev/null 2>&1 && return 0
+		return 1
 	fi
 	if command -v resolveip >/dev/null 2>&1; then
 		resolveip -t 3 openwrt.org >/dev/null 2>&1 && return 0
 		resolveip -t 3 ya.ru >/dev/null 2>&1 && return 0
+		return 1
 	fi
 	# No resolver tool — do not claim failure
 	return 0

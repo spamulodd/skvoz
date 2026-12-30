@@ -835,3 +835,340 @@ ui_setup_done_set() {
 	uci commit rvpn
 	echo '{"ok":1}'
 }
+
+ui_fmt_uptime() {
+	sec=$1
+	case "$sec" in ''|*[!0-9]*) echo ""; return 0 ;; esac
+	d=$((sec / 86400))
+	h=$(((sec % 86400) / 3600))
+	m=$(((sec % 3600) / 60))
+	if [ "$d" -gt 0 ]; then
+		echo "${d}д ${h}ч"
+	elif [ "$h" -gt 0 ]; then
+		echo "${h}ч ${m}м"
+	else
+		echo "${m}м"
+	fi
+}
+
+ui_svc_item() {
+	# id name status detail restartable
+	printf '{"id":"%s","name":"%s","status":"%s","detail":"%s","restartable":%s}' \
+		"$(json_escape "$1")" "$(json_escape "$2")" "$(json_escape "$3")" "$(json_escape "$4")" "$5"
+}
+
+ui_services_json() {
+	# shellcheck source=/dev/null
+	command -v sb_alive >/dev/null 2>&1 || . /usr/lib/rvpn/singbox.sh
+	# shellcheck source=/dev/null
+	[ -f /usr/lib/rvpn/fast.sh ] && . /usr/lib/rvpn/fast.sh
+	# shellcheck source=/dev/null
+	[ -f /usr/lib/rvpn/bulk-wg.sh ] && . /usr/lib/rvpn/bulk-wg.sh
+	# shellcheck source=/dev/null
+	command -v watchdog_pid_is_ours >/dev/null 2>&1 || . /usr/lib/rvpn/watchdog.sh
+	# shellcheck source=/dev/null
+	command -v health_lan_clients >/dev/null 2>&1 || . /usr/lib/rvpn/health.sh
+
+	up_sec=$(awk '{print int($1)}' /proc/uptime 2>/dev/null || echo 0)
+	up_str=$(ui_fmt_uptime "$up_sec")
+	load1=$(awk '{print $1}' /proc/loadavg 2>/dev/null || echo "0")
+	mem_avail_kb=$(awk '/MemAvailable/{print $2}' /proc/meminfo 2>/dev/null || echo 0)
+	mem_total_kb=$(awk '/MemTotal/{print $2}' /proc/meminfo 2>/dev/null || echo 0)
+	mem_avail_mb=$(( ${mem_avail_kb:-0} / 1024 ))
+	mem_total_mb=$(( ${mem_total_kb:-0} / 1024 ))
+	clients=$(health_lan_clients 2>/dev/null || echo 0)
+	case "$clients" in ''|*[!0-9]*) clients=0 ;; esac
+	bypass=$(uci_get bypass_ips)
+	fo=
+	[ -f "$RVPN_LAST_FAILOPEN" ] && fo=$(cat "$RVPN_LAST_FAILOPEN" 2>/dev/null)
+	hold=0
+	rvpn_failsafe_hold_active && hold=1
+	degraded=0
+	[ -f "$RVPN_RUN/wd_degraded" ] && degraded=1
+
+	# 1. WAN / PPPoE
+	wan_st=down
+	wan_det="нет маршрута"
+	if wan_ok; then
+		wan_st=ok
+		wdev=$(ip -o route show default 2>/dev/null | awk '{print $5; exit}')
+		wup=
+		if [ -n "$wdev" ]; then
+			for _nif in wan6 wan; do
+				_l3=$(ifstatus "$_nif" 2>/dev/null | sed -n 's/.*"l3_device"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -1)
+				if [ "$_l3" = "$wdev" ]; then
+					_ws=$(ifstatus "$_nif" 2>/dev/null | sed -n 's/.*"uptime"[[:space:]]*:[[:space:]]*\([0-9]*\).*/\1/p' | head -1)
+					[ -n "$_ws" ] && wup=$(ui_fmt_uptime "$_ws")
+					break
+				fi
+			done
+		fi
+		wan_det="${wdev:-default}${wup:+ · аптайм $wup}"
+	fi
+
+	# 2. DNS (dnsmasq)
+	dns_mode=$(cat "$RVPN_RUN/dns.applied" 2>/dev/null || echo off)
+	dns_orphan=0
+	ui_dns_orphan && dns_orphan=1
+	if pgrep -x dnsmasq >/dev/null 2>&1; then
+		if [ "$dns_orphan" = "1" ]; then
+			dns_st=warn
+			dns_det="ORPHAN FakeIP без sing-box"
+			degraded=1
+		else
+			dns_st=ok
+			dns_det="режим: $dns_mode"
+		fi
+	else
+		dns_st=down
+		dns_det="процесс не запущен"
+		degraded=1
+	fi
+
+	# 3. VPN (sing-box)
+	vpn_en=$(uci_get vpn_enabled)
+	if [ "$vpn_en" != "1" ]; then
+		sb_st=off
+		sb_det="выключен"
+	elif sb_alive; then
+		sb_st=ok
+		_cbody=$(clash_proxy_json 2>/dev/null || true)
+		_node=$(clash_node_now "$_cbody" 2>/dev/null || true)
+		_dly=$(clash_node_delay_ms "$_cbody" 2>/dev/null || echo 0)
+		sb_det="узел: ${_node:-—} (${_dly:-0} ms)"
+	else
+		sb_st=down
+		sb_det="процесс не запущен"
+		degraded=1
+	fi
+
+	# 4. rvpn-fast
+	if ! command -v fast_enabled >/dev/null 2>&1 || [ "$(uci_get fast_enabled)" != "1" ]; then
+		fast_st=off
+		fast_det="выключен"
+	elif [ -f "$RVPN_RUN/fast.vps_down" ]; then
+		fast_st=warn
+		fast_det="VPS недоступен — фоллбэк на sing-box"
+		degraded=1
+	elif fast_alive; then
+		fast_st=ok
+		fast_det="порт $(fast_local_port) → $(uci_get fast_server):$(uci_get fast_port)"
+	else
+		fast_st=down
+		fast_det="процесс не запущен (фоллбэк sing-box)"
+		degraded=1
+	fi
+
+	# 5. WireGuard (wgfi)
+	if [ "$(uci_get bulk_wg_enabled)" != "1" ]; then
+		wg_st=off
+		wg_det="выключен"
+	else
+		_age=$(bulk_wg_handshake_age 2>/dev/null || echo 99999)
+		if bulk_wg_active 2>/dev/null; then
+			wg_st=ok
+			wg_det="wgfi · handshake ${_age}s назад"
+		elif [ "${_age:-99999}" -lt 300 ]; then
+			wg_st=warn
+			wg_det="handshake ${_age}s назад (ожидание)"
+		else
+			wg_st=down
+			wg_det="нет handshake (${_age}s) — фоллбэк FakeIP"
+		fi
+	fi
+
+	# 6. Zapret (nfqws2)
+	if [ "$(uci_get zapret_enabled)" != "1" ]; then
+		zap_st=off
+		zap_det="выключен"
+	else
+		_strat=$(uci_get zapret_strategy)
+		if nfqws_alive; then
+			if ui_nft_table_ok rvpn_zapret; then
+				zap_st=ok
+				zap_det="активен · ${_strat:-default}"
+			else
+				zap_st=warn
+				zap_det="нет таблицы nft rvpn_zapret"
+				degraded=1
+			fi
+		else
+			zap_st=down
+			zap_det="процесс nfqws не запущен"
+			degraded=1
+		fi
+	fi
+
+	# 7. Adblock
+	if [ "$(uci_get adblock_enabled)" != "1" ]; then
+		adb_st=off
+		adb_det="выключен"
+	else
+		_adb_n=0
+		[ -f "$RVPN_RUN/adblock.meta" ] && _adb_n=$(sed -n 's/^domains=//p' "$RVPN_RUN/adblock.meta" | head -1)
+		if [ "${_adb_n:-0}" -gt 0 ]; then
+			adb_st=ok
+			adb_det="${_adb_n} доменов"
+		else
+			adb_st=warn
+			adb_det="список пуст или не загружен"
+		fi
+	fi
+
+	# 8. Watchdog
+	_wpid=$(cat "${RVPN_WD_PID:-$RVPN_RUN/watchdog.pid}" 2>/dev/null || true)
+	if [ "$hold" = "1" ]; then
+		wd_st=warn
+		wd_det="soft-hold (ожидает ручного запуска)"
+		degraded=1
+	elif watchdog_pid_is_ours "$_wpid"; then
+		wd_st=ok
+		wd_det="активен · pid $_wpid"
+	elif [ "$vpn_en" != "1" ]; then
+		wd_st=off
+		wd_det="не требуется (VPN выкл)"
+	else
+		wd_st=down
+		wd_det="остановлен (перезапустится кроном)"
+		degraded=1
+	fi
+
+	# 9. Wi-Fi (hostapd)
+	if pgrep hostapd >/dev/null 2>&1; then
+		wifi_st=ok
+		wifi_det="hostapd активен · клиентов: $clients"
+	else
+		wifi_st=down
+		wifi_det="hostapd не запущен"
+		degraded=1
+	fi
+
+	# Recent protection events
+	events_json=$(
+		if [ -f "$RVPN_LOG" ]; then
+			grep -E 'WATCHDOG|ERROR|WARN|FAILSAFE|CRON:|reloaded|restarted|UI: service' "$RVPN_LOG" 2>/dev/null | tail -n 15
+		fi | awk '
+			function esc(s, t) {
+				t = s
+				gsub(/\\/, "\\\\", t)
+				gsub(/"/, "\\\"", t)
+				gsub(/\t/, "\\t", t)
+				gsub(/\r/, "", t)
+				gsub(/\n/, "\\n", t)
+				return t
+			}
+			{ a[++n] = $0 }
+			END {
+				printf "["
+				for (i = 1; i <= n; i++) {
+					if (i > 1) printf ","
+					printf "\"%s\"", esc(a[i])
+				}
+				printf "]"
+			}
+		'
+	)
+	[ -n "$events_json" ] || events_json='[]'
+
+	printf '{"ok":1,"sys":{"uptime":"%s","load":"%s","mem_avail_mb":%s,"mem_total_mb":%s,"lan_clients":%s,"bypass_ips":"%s","failsafe_hold":%s,"last_failopen":"%s","degraded":%s},"services":[%s,%s,%s,%s,%s,%s,%s,%s,%s],"events":%s}\n' \
+		"$(json_escape "$up_str")" "$(json_escape "$load1")" "$mem_avail_mb" "$mem_total_mb" "$clients" \
+		"$(json_escape "${bypass:-}")" "$hold" "$(json_escape "${fo:-}")" "$degraded" \
+		"$(ui_svc_item wan "WAN / PPPoE" "$wan_st" "$wan_det" 0)" \
+		"$(ui_svc_item dns "DNS (dnsmasq)" "$dns_st" "$dns_det" 1)" \
+		"$(ui_svc_item singbox "VPN ядро (sing-box)" "$sb_st" "$sb_det" 1)" \
+		"$(ui_svc_item fast "Ускоритель (rvpn-fast)" "$fast_st" "$fast_det" 1)" \
+		"$(ui_svc_item bulkwg "WireGuard (wgfi)" "$wg_st" "$wg_det" 1)" \
+		"$(ui_svc_item zapret "DPI-обход (nfqws2)" "$zap_st" "$zap_det" 1)" \
+		"$(ui_svc_item adblock "Adblock" "$adb_st" "$adb_det" 1)" \
+		"$(ui_svc_item watchdog "Авто-защита (watchdog)" "$wd_st" "$wd_det" 1)" \
+		"$(ui_svc_item wifi "Wi-Fi (hostapd)" "$wifi_st" "$wifi_det" 1)" \
+		"$events_json"
+}
+
+ui_service_restart() {
+	svc=$1
+	case "$svc" in
+	dns|singbox|fast|bulkwg|zapret|adblock|watchdog|nft|wifi|all|reboot) ;;
+	*)
+		echo '{"ok":0,"error":"bad_service"}'
+		return 1
+		;;
+	esac
+	# shellcheck source=/dev/null
+	. /usr/lib/rvpn/dns.sh
+	# shellcheck source=/dev/null
+	. /usr/lib/rvpn/nft.sh
+	# shellcheck source=/dev/null
+	. /usr/lib/rvpn/singbox.sh
+	# shellcheck source=/dev/null
+	. /usr/lib/rvpn/zapret.sh
+	# shellcheck source=/dev/null
+	. /usr/lib/rvpn/adblock.sh
+	# shellcheck source=/dev/null
+	. /usr/lib/rvpn/watchdog.sh
+	# shellcheck source=/dev/null
+	[ -f /usr/lib/rvpn/bulk-wg.sh ] && . /usr/lib/rvpn/bulk-wg.sh
+	# shellcheck source=/dev/null
+	[ -f /usr/lib/rvpn/fast.sh ] && . /usr/lib/rvpn/fast.sh
+
+	log "UI: service restart requested: $svc"
+	rvpn_ui_cache_flush
+
+	case "$svc" in
+	dns)
+		/etc/init.d/dnsmasq restart >/dev/null 2>&1 || true
+		if [ "$(uci_get vpn_enabled)" = "1" ] && sb_alive; then
+			dns_apply >/dev/null 2>&1 || true
+		fi
+		;;
+	singbox)
+		sb_start && nft_apply_vpn && dns_apply || {
+			echo '{"ok":0,"svc":"singbox","error":"restart_failed"}'
+			return 1
+		}
+		;;
+	fast)
+		rm -f "$RVPN_RUN/fast.vps_down" 2>/dev/null || true
+		fast_start >/dev/null 2>&1 || true
+		nft_apply_vpn >/dev/null 2>&1 || true
+		command -v bulk_wg_apply >/dev/null 2>&1 && bulk_wg_apply >/dev/null 2>&1 || true
+		;;
+	bulkwg)
+		ifup wgfi >/dev/null 2>&1 || true
+		sleep 2
+		command -v bulk_wg_apply >/dev/null 2>&1 && bulk_wg_apply >/dev/null 2>&1 || true
+		;;
+	zapret)
+		zapret_stop >/dev/null 2>&1 || true
+		zapret_start && nft_apply_zapret || {
+			echo '{"ok":0,"svc":"zapret","error":"restart_failed"}'
+			return 1
+		}
+		;;
+	adblock)
+		adblock_apply >/dev/null 2>&1 || true
+		;;
+	watchdog)
+		watchdog_start >/dev/null 2>&1 || true
+		;;
+	nft)
+		nft_apply_doh >/dev/null 2>&1 || true
+		nft_apply_quic >/dev/null 2>&1 || true
+		nft_apply_vpn >/dev/null 2>&1 || true
+		nft_apply_zapret >/dev/null 2>&1 || true
+		nft_apply_mss >/dev/null 2>&1 || true
+		nft_apply_offload >/dev/null 2>&1 || true
+		command -v bulk_wg_apply >/dev/null 2>&1 && bulk_wg_apply >/dev/null 2>&1 || true
+		;;
+	wifi)
+		(sleep 1; wifi reload) >/dev/null 2>&1 &
+		;;
+	all)
+		(rvpn_with_lock /bin/sh -c 'RVPN_CLEAR_HOLD=1 /etc/init.d/rvpn restart' >>"$RVPN_LOG" 2>&1) &
+		;;
+	reboot)
+		(sleep 2; reboot) >/dev/null 2>&1 &
+		;;
+	esac
+	printf '{"ok":1,"svc":"%s","msg":"restarted"}\n' "$(json_escape "$svc")"
+}

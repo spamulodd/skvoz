@@ -83,6 +83,7 @@ watchdog_nfqws_tick() {
 }
 
 watchdog_fast_tick() {
+	_wtick=${1:-0}
 	command -v fast_enabled >/dev/null 2>&1 || return 0
 	if ! fast_enabled; then
 		if fast_alive; then
@@ -90,8 +91,45 @@ watchdog_fast_tick() {
 			nft_apply_vpn || true
 			command -v bulk_wg_apply >/dev/null 2>&1 && bulk_wg_apply || true
 		fi
+		rm -f "$RVPN_RUN/fast.vps_down" 2>/dev/null || true
+		fast_vps_miss=0
+		fast_vps_ok=0
 		return 0
 	fi
+	if [ -f "$RVPN_RUN/fast.vps_down" ] || [ $((_wtick % 2)) -eq 0 ]; then
+		if command -v fast_vps_probe >/dev/null 2>&1; then
+			if fast_vps_probe; then
+				fast_vps_miss=0
+				if [ -f "$RVPN_RUN/fast.vps_down" ]; then
+					fast_vps_ok=$(( ${fast_vps_ok:-0} + 1 ))
+					if [ "$fast_vps_ok" -ge 3 ]; then
+						fast_vps_ok=0
+						rm -f "$RVPN_RUN/fast.vps_down"
+						log "WATCHDOG: VPS fast stable (3x ok) — restoring rvpn-fast"
+						if fast_start; then
+							nft_apply_vpn || true
+							command -v bulk_wg_apply >/dev/null 2>&1 && bulk_wg_apply || true
+						fi
+					fi
+					return 0
+				fi
+			else
+				fast_vps_ok=0
+				fast_vps_miss=$(( ${fast_vps_miss:-0} + 1 ))
+				if [ "$fast_vps_miss" -ge 3 ]; then
+					if [ ! -f "$RVPN_RUN/fast.vps_down" ]; then
+						: >"$RVPN_RUN/fast.vps_down"
+						log "WATCHDOG: VPS fast unreachable (3x fail) — fallback TCP to sing-box"
+						fast_stop
+						nft_apply_vpn || true
+						command -v bulk_wg_apply >/dev/null 2>&1 && bulk_wg_apply || true
+					fi
+					return 0
+				fi
+			fi
+		fi
+	fi
+	[ -f "$RVPN_RUN/fast.vps_down" ] && return 0
 	if fast_alive; then
 		return 0
 	fi
@@ -106,6 +144,63 @@ watchdog_fast_tick() {
 	fi
 }
 
+watchdog_dnsmasq_tick() {
+	if ! pgrep -x dnsmasq >/dev/null 2>&1; then
+		log "WATCHDOG: dnsmasq down — restarting"
+		/etc/init.d/dnsmasq restart >/dev/null 2>&1 || true
+	fi
+}
+
+watchdog_dns_probe_tick() {
+	if dns_lan_resolve_ok; then
+		dns_miss=0
+		return 0
+	fi
+	wan_ok || return 0
+	dns_miss=$(( ${dns_miss:-0} + 1 ))
+	if [ "$dns_miss" -ge 2 ]; then
+		dns_miss=0
+		log "WATCHDOG: DNS resolve dead (sing-box hung) — fail-open + restart sing-box"
+		watchdog_failopen
+		if sb_start; then
+			watchdog_recover
+		else
+			log "WATCHDOG: sing-box restart failed after DNS hang — stay fail-open"
+		fi
+	fi
+}
+
+watchdog_nft_tick() {
+	[ -f "$RVPN_RUN/wd_degraded" ] && return 0
+	_vpn=$(uci_get vpn_enabled)
+	_zap=$(uci_get zapret_enabled)
+	if [ "$_vpn" = "1" ] && sb_alive; then
+		if ! nft list table inet rvpn_vpn >/dev/null 2>&1 || ! nft list table inet rvpn_vpn_nat >/dev/null 2>&1; then
+			log "WATCHDOG: restored missing nft table rvpn_vpn"
+			nft_apply_vpn || true
+		fi
+		if ! nft list table inet rvpn_doh >/dev/null 2>&1 || ! nft list table inet rvpn_dns >/dev/null 2>&1; then
+			log "WATCHDOG: restored missing nft table rvpn_doh/rvpn_dns"
+			nft_apply_doh || true
+		fi
+		if [ "$(uci_get disable_quic)" = "1" ] && ! nft list table inet rvpn_quic >/dev/null 2>&1; then
+			log "WATCHDOG: restored missing nft table rvpn_quic"
+			nft_apply_quic || true
+		fi
+		if ! nft list table inet rvpn_mss >/dev/null 2>&1; then
+			log "WATCHDOG: restored missing nft table rvpn_mss"
+			nft_apply_mss || true
+		fi
+	fi
+	if [ "$_zap" = "1" ]; then
+		command -v zapret_running >/dev/null 2>&1 || . /usr/lib/rvpn/zapret.sh
+		if zapret_running && ! nft list table inet rvpn_zapret >/dev/null 2>&1; then
+			log "WATCHDOG: restored missing nft table rvpn_zapret"
+			nft_apply_zapret || true
+		fi
+	fi
+}
+
 # Only check nft after fail-open / missing FakeIP mark (avoid nft list every tick).
 watchdog_needs_recover() {
 	[ -f "$RVPN_RUN/wd_degraded" ] && return 0
@@ -116,6 +211,10 @@ watchdog_needs_recover() {
 watchdog_loop() {
 	miss=0
 	tick=0
+	fast_vps_miss=0
+	fast_vps_ok=0
+	dns_miss=0
+	nfq_backoff=0
 	vpn=$(uci_get vpn_enabled)
 	while true; do
 		sleep 15
@@ -124,9 +223,11 @@ watchdog_loop() {
 		if [ $((tick % 8)) -eq 0 ]; then
 			vpn=$(uci_get vpn_enabled)
 		fi
+		[ $((tick % 2)) -eq 0 ] && watchdog_dnsmasq_tick
 		[ $((tick % 4)) -eq 0 ] && watchdog_nfqws_tick
 		[ "$vpn" = "1" ] || {
 			miss=0
+			dns_miss=0
 			[ -f "$RVPN_RUN/bulk_wg.active" ] && command -v bulk_wg_flush >/dev/null 2>&1 && bulk_wg_flush
 			continue
 		}
@@ -148,10 +249,12 @@ watchdog_loop() {
 			fi
 		else
 			miss=0
-			watchdog_fast_tick
+			watchdog_fast_tick "$tick"
 			[ $((tick % 2)) -eq 0 ] && command -v bulk_wg_tick >/dev/null 2>&1 && bulk_wg_tick
+			[ $((tick % 4)) -eq 0 ] && watchdog_dns_probe_tick
 			# ~2 min: Discord/Cursor Reality pool self-heal (urltest + UCI re-pick)
 			[ $((tick % 8)) -eq 0 ] && command -v cursor_pool_tick >/dev/null 2>&1 && cursor_pool_tick
+			[ $((tick % 8)) -eq 0 ] && watchdog_nft_tick
 			if watchdog_needs_recover; then
 				# Confirm nft only when degraded/mark wrong
 				if ! grep -q fakeip /tmp/rvpn/dns.applied 2>/dev/null || \
